@@ -1,0 +1,31 @@
+# Python environment
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Private configuration
+.env
+
+# Raw and temporary data
+data/raw/
+data/interim/
+
+# Trained models and artifacts
+models/trained/
+models/artifacts/
+
+# IDE
+.vscode/
+.idea/
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
