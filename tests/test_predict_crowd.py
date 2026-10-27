@@ -11,6 +11,7 @@ from src.pipeline.predict_crowd import (
     get_all_location_predictions,
     get_location_history,
     load_config,
+    classify_forecast_congestion,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,6 +94,11 @@ class TestCrowdPredictionPipeline(unittest.TestCase):
             )
             self.assertGreaterEqual(p["latest_count"], 0)
             self.assertIn(p["crowd_level"], ["Low", "Moderate", "High", "Critical"])
+            self.assertIn(p["congestion_level"], ["LOW", "MEDIUM", "HIGH", "CRITICAL"])
+            self.assertFalse(p["is_live"])
+            self.assertTrue(p["is_historical_baseline"])
+            self.assertIn("1-step", p["forecast_horizon"])
+            self.assertIn("Historical", p["data_label"])
 
     def test_get_location_history(self):
         """Verify historical time series extraction and windowing."""
@@ -102,6 +108,102 @@ class TestCrowdPredictionPipeline(unittest.TestCase):
 
         full_history = get_location_history(self.df, "Tunnel A", max_points=None)
         self.assertGreater(len(full_history), 1000)
+
+    def test_forecast_to_congestion_mapping(self):
+        """Verify forecast count mapping to LOW, MEDIUM, HIGH, and CRITICAL with horizon metadata."""
+        fc_low = classify_forecast_congestion(12)
+        self.assertEqual(fc_low["level"], "LOW")
+        self.assertEqual(fc_low["congestion_level"], "LOW")
+        self.assertEqual(fc_low["label"], "Low")
+        self.assertFalse(fc_low["is_live"])
+        self.assertTrue(fc_low["is_historical_baseline"])
+        self.assertIn("Historical", fc_low["data_label"])
+
+        fc_med = classify_forecast_congestion(28)
+        self.assertEqual(fc_med["level"], "MEDIUM")
+        self.assertEqual(fc_med["label"], "Moderate")
+
+        fc_high = classify_forecast_congestion(50)
+        self.assertEqual(fc_high["level"], "HIGH")
+        self.assertEqual(fc_high["label"], "High")
+
+        fc_crit = classify_forecast_congestion(80)
+        self.assertEqual(fc_crit["level"], "CRITICAL")
+        self.assertEqual(fc_crit["label"], "Critical")
+
+    def test_forecast_threshold_boundaries(self):
+        """Verify exact boundary transitions for forecasted congestion classification."""
+        # LOW: [0, 15]
+        self.assertEqual(classify_forecast_congestion(0)["level"], "LOW")
+        self.assertEqual(classify_forecast_congestion(15)["level"], "LOW")
+        self.assertEqual(classify_forecast_congestion(15.0)["level"], "LOW")
+
+        # MEDIUM: (15, 40]
+        self.assertEqual(classify_forecast_congestion(15.01)["level"], "MEDIUM")
+        self.assertEqual(classify_forecast_congestion(16)["level"], "MEDIUM")
+        self.assertEqual(classify_forecast_congestion(40)["level"], "MEDIUM")
+        self.assertEqual(classify_forecast_congestion(40.0)["level"], "MEDIUM")
+
+        # HIGH: (40, 70]
+        self.assertEqual(classify_forecast_congestion(40.01)["level"], "HIGH")
+        self.assertEqual(classify_forecast_congestion(41)["level"], "HIGH")
+        self.assertEqual(classify_forecast_congestion(70)["level"], "HIGH")
+        self.assertEqual(classify_forecast_congestion(70.0)["level"], "HIGH")
+
+        # CRITICAL: > 70
+        self.assertEqual(classify_forecast_congestion(70.01)["level"], "CRITICAL")
+        self.assertEqual(classify_forecast_congestion(71)["level"], "CRITICAL")
+        self.assertEqual(classify_forecast_congestion(300)["level"], "CRITICAL")
+
+    def test_missing_and_invalid_forecasts(self):
+        """Verify strict error handling for missing, negative, NaN, or non-numeric forecasts and invalid inputs."""
+        # Invalid forecast values with raise_on_invalid=True
+        with self.assertRaises(ValueError):
+            classify_forecast_congestion(None, raise_on_invalid=True)
+        with self.assertRaises(ValueError):
+            classify_forecast_congestion(-10, raise_on_invalid=True)
+        with self.assertRaises(ValueError):
+            classify_forecast_congestion(float("nan"), raise_on_invalid=True)
+        with self.assertRaises(ValueError):
+            classify_forecast_congestion(float("inf"), raise_on_invalid=True)
+        with self.assertRaises(ValueError):
+            classify_forecast_congestion("corrupt_value", raise_on_invalid=True)
+
+        # Invalid horizons
+        with self.assertRaises(ValueError):
+            classify_forecast_congestion(10, horizon_steps=0, raise_on_invalid=True)
+        with self.assertRaises(ValueError):
+            classify_forecast_congestion(10, horizon_steps=-5, raise_on_invalid=True)
+
+        # Invalid prediction inputs
+        with self.assertRaises(ValueError):
+            predict_location(None, 1)
+        with self.assertRaises(ValueError):
+            predict_location(pd.DataFrame(), 1)
+        with self.assertRaises(ValueError):
+            predict_location(self.df, 1, horizon_steps=0)
+        with self.assertRaises(ValueError):
+            predict_location(self.df, 1, horizon_steps=-1)
+        with self.assertRaises(ValueError):
+            get_all_location_predictions(None)
+        with self.assertRaises(ValueError):
+            get_all_location_predictions(pd.DataFrame())
+
+    def test_horizon_repeated_persistence_assumption(self):
+        """Verify horizon handling: 1-step empirical baseline vs multi-step baseline assumption."""
+        pred_h1 = predict_location(self.df, 1, horizon_steps=1)
+        self.assertFalse(pred_h1["is_repeated_persistence"])
+        self.assertEqual(pred_h1["forecast_horizon_steps"], 1)
+        self.assertIn("1-step", pred_h1["forecast_horizon"])
+        self.assertIn("Persistence baseline", pred_h1["method"])
+
+        pred_h5 = predict_location(self.df, 1, horizon_steps=5)
+        self.assertTrue(pred_h5["is_repeated_persistence"])
+        self.assertEqual(pred_h5["forecast_horizon_steps"], 5)
+        self.assertEqual(pred_h5["predicted_count"], pred_h1["predicted_count"])
+        self.assertIn("Repeated persistence projection", pred_h5["method"])
+        self.assertIn("baseline assumption", pred_h5["horizon_note"])
+        self.assertIn("t+5", pred_h5["forecast_horizon"])
 
 
 if __name__ == "__main__":

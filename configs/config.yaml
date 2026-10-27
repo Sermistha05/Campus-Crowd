@@ -45,6 +45,9 @@ models:
   baseline:
     name: "Persistence"
     description: "One-step-ahead persistence baseline: y_hat_{t+1} = y_t"
+    horizon_steps: 1
+    sampling_rate_seconds: 1
+    scope_notice: "Historical research dataset (Stadium 2023) at 1 fps. Evaluated for one-step-ahead forecasting (t+1). Multi-step repeated persistence is a baseline assumption without empirical accuracy guarantees."
   split:
     train_ratio: 0.70
     val_ratio: 0.15

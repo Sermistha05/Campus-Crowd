@@ -34,6 +34,7 @@ from src.pipeline.predict_crowd import (
     get_location_history,
     predict_location,
     get_congestion_rules,
+    classify_forecast_congestion,
 )
 
 # -----------------------------------------------------------------------------
@@ -155,11 +156,11 @@ total_locations = len(predictions_df)
 total_recorded_count = int(predictions_df["latest_count"].sum())
 model_name = config.get("models", {}).get("baseline", {}).get("name", "Persistence")
 
-# Compute illustrative peak density level across all tunnels
-density_order = {"Critical": 4, "High": 3, "Moderate": 2, "Low": 1}
+# Compute peak congestion level across all tunnels
+congestion_order = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
 max_level_row = max(
     all_predictions,
-    key=lambda x: density_order.get(x["crowd_level"], 0),
+    key=lambda x: congestion_order.get(x.get("congestion_level", "LOW"), 0),
 )
 
 col1, col2, col3, col4 = st.columns(4)
@@ -186,12 +187,13 @@ with col3:
     )
 
 with col4:
+    peak_cong = max_level_row.get("congestion_level", "LOW")
     st.metric(
-        label="Peak Density Level",
-        value=f"{max_level_row['crowd_level']}*",
-        delta=f"at {max_level_row['camera']}",
+        label="Peak Congestion Level",
+        value=f"{peak_cong}*",
+        delta=f"at {max_level_row['camera']} ({max_level_row['crowd_level']})",
         delta_color="off",
-        help="Illustrative classification based on provisional heuristics in configs/config.yaml.",
+        help="Provisional forecasted congestion level based on configurable thresholds in configs/config.yaml.",
     )
 
 st.caption(
@@ -255,28 +257,45 @@ st.write(
 tab_overview, tab_chart = st.tabs(["📋 Location Summary Table", "📊 Cross-Location Chart"])
 
 with tab_overview:
-    # Prepare clean, readable display table
+    # Prepare clean, readable display table with congestion level and horizon
     display_df = predictions_df[
         [
             "camera",
             "par_id",
             "latest_count",
             "predicted_count",
+            "congestion_level",
             "crowd_level",
+            "forecast_horizon",
             "last_timestamp",
-            "method",
         ]
     ].copy()
+
+    display_df["Forecasted Congestion"] = display_df.apply(
+        lambda r: f"{r.get('congestion_level', 'LOW')} ({r['crowd_level']})", axis=1
+    )
+
+    display_df = display_df[
+        [
+            "camera",
+            "par_id",
+            "latest_count",
+            "predicted_count",
+            "Forecasted Congestion",
+            "forecast_horizon",
+            "last_timestamp",
+        ]
+    ]
 
     display_df.rename(
         columns={
             "camera": "Location / Camera",
             "par_id": "PAR ID",
-            "latest_count": "Latest Count",
-            "predicted_count": "Baseline Forecast (t+1)",
-            "crowd_level": "Density Level (Illustrative)",
+            "latest_count": "Latest Count (Historical)",
+            "predicted_count": "Forecasted Count (t+1)",
+            "Forecasted Congestion": "Forecasted Congestion",
+            "forecast_horizon": "Forecast Horizon",
             "last_timestamp": "Last Observed (s)",
-            "method": "Forecast Method",
         },
         inplace=True,
     )
@@ -287,8 +306,10 @@ with tab_overview:
         hide_index=True,
     )
     st.caption(
-        "Under 1-step persistence forecasting, Predicted Count (t+1) equals Latest Count. "
-        "Real congestion limits require venue-specific capacity benchmarks."
+        "⚠️ **Historical Dataset Scope Notice:** These forecasts are computed from historical 1 fps research data "
+        "(Stadium 2023), NOT live campus telemetry. Under 1-step persistence, Forecasted Count (t+1) equals Latest Count. "
+        "Congestion levels (LOW, MEDIUM, HIGH, CRITICAL) are mapped via configurable thresholds in `configs/config.yaml`. "
+        "Image-based visual estimates in Section 5 are completely decoupled."
     )
 
 with tab_chart:
@@ -333,7 +354,9 @@ with tab_chart:
                 alt.Tooltip("par_id:Q", title="PAR ID"),
                 alt.Tooltip("latest_count:Q", title="Latest Recorded Count"),
                 alt.Tooltip("predicted_count:Q", title="1-Step Forecast (t+1)"),
-                alt.Tooltip("crowd_level:N", title="Density Level"),
+                alt.Tooltip("congestion_level:N", title="Congestion Level"),
+                alt.Tooltip("crowd_level:N", title="Density Label"),
+                alt.Tooltip("forecast_horizon:N", title="Forecast Horizon"),
                 alt.Tooltip("last_timestamp:Q", title="Timestamp (s)"),
             ],
         )
@@ -375,24 +398,26 @@ with loc_col1:
     st.metric(
         label="Latest Recorded Count",
         value=f"{selected_pred['latest_count']} people",
-        help="Most recent crowd count observed at this camera.",
+        help="Most recent crowd count observed at this camera in historical Stadium 2023 dataset. NOT live campus telemetry.",
     )
 
 with loc_col2:
     st.metric(
-        label="Predicted Next Count (t+1)",
+        label="Forecasted Next Count (t+1)",
         value=f"{selected_pred['predicted_count']} people",
         help="One-step persistence forecast: y_hat_{t+1} = y_t.",
     )
 
 with loc_col3:
+    sel_level = selected_pred.get("congestion_level", "LOW")
+    sel_label = selected_pred["crowd_level"]
     color_box = selected_pred["crowd_level_color"]
     st.markdown(
         f"""
         <div style="padding-top: 5px;">
-            <div style="font-size: 0.85rem; color: #6c757d; text-transform: uppercase;">Illustrative Status</div>
-            <div style="font-size: 1.4rem; font-weight: 700; color: {color_box}; margin-top: 4px;">
-                {selected_pred['crowd_level']}
+            <div style="font-size: 0.85rem; color: #6c757d; text-transform: uppercase;">Forecasted Congestion</div>
+            <div style="font-size: 1.35rem; font-weight: 700; color: {color_box}; margin-top: 4px;">
+                {sel_level} <span style="font-size: 0.9rem; font-weight: 500; color: #495057;">({sel_label})</span>
             </div>
             <div style="font-size: 0.8rem; color: #6c757d;">{selected_pred['crowd_level_description']}</div>
         </div>
@@ -402,13 +427,74 @@ with loc_col3:
 
 with loc_col4:
     last_t = selected_pred["last_timestamp"]
-    mins = int(last_t // 60)
-    secs = int(last_t % 60)
     st.metric(
-        label="Last Recorded Timestamp",
-        value=f"{last_t:.0f} s",
-        help=f"Elapsed recording time: {mins}m {secs}s into the observation session.",
+        label="Forecast Horizon",
+        value=selected_pred.get("forecast_horizon", "1s (t+1)"),
+        delta=f"at t = {last_t:.0f}s",
+        delta_color="off",
+        help="Persistence baseline evaluated on 15% test split (MAE: 0.771). Multi-step projections are baseline assumptions only.",
     )
+
+# Highlight Forecasted Congestion Summary & Provenance Banner
+st.markdown(
+    f"""
+    <div style="background-color: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 14px 18px; margin-top: 15px; margin-bottom: 15px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div>
+                <span style="font-weight: 700; font-size: 1.05rem; color: #212529;">Location Forecast Congestion:</span>
+                <span class="badge-pill" style="background-color: {color_box}; margin-left: 8px; font-size: 0.9rem; padding: 5px 14px;">
+                    {sel_level} ({sel_label})
+                </span>
+            </div>
+            <div>
+                <span style="font-size: 0.85rem; background-color: #e9ecef; color: #495057; padding: 4px 10px; border-radius: 6px; font-weight: 600;">
+                    📅 {selected_pred.get('data_label', 'Historical Dataset - Not Live Telemetry')}
+                </span>
+            </div>
+        </div>
+        <div style="display: flex; gap: 20px; font-size: 0.9rem; color: #495057; margin-top: 10px; flex-wrap: wrap;">
+            <div><strong>Forecasted Count:</strong> {selected_pred['predicted_count']} people</div>
+            <div><strong>Forecast Horizon:</strong> {selected_pred.get('forecast_horizon', '1-step ahead (t+1, 1s)')}</div>
+            <div><strong>Active Rule:</strong> <code>{selected_pred.get('threshold_rules', '')} people</code></div>
+            <div><strong>Method:</strong> {selected_pred['method']}</div>
+        </div>
+        <div style="font-size: 0.82rem; color: #6c757d; margin-top: 6px;">
+            <em>{selected_pred.get('horizon_note', '')}</em>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+with st.expander("⏱️ Forecast Horizon Exploration & Multi-Step Baseline Assumptions", expanded=False):
+    st.write(
+        "The persistence baseline assumes future counts equal the latest observed count ($\hat{y}_{t+h} = y_t$). "
+        "Below you can inspect projected horizons under this baseline assumption."
+    )
+    proj_col1, proj_col2 = st.columns([1, 2])
+    with proj_col1:
+        horizon_sel = st.selectbox(
+            "Select Horizon Steps (1 step = 1 second):",
+            options=[1, 5, 10, 30, 60],
+            index=0,
+            format_func=lambda s: f"t+{s} ({s} seconds)" if s > 1 else "t+1 (1 second - Empirically Validated)",
+            help="Select forecast horizon to inspect baseline persistence projection.",
+        )
+    with proj_col2:
+        proj_pred = predict_location(df, selected_camera, config, horizon_steps=horizon_sel)
+        if horizon_sel > 1:
+            st.warning(
+                f"⚠️ **Baseline Assumption Notice:** At horizon = {horizon_sel}s, repeated persistence "
+                f"projects count = **{proj_pred['predicted_count']} people** (Congestion: **{proj_pred['congestion_level']}**). "
+                "This is a baseline assumption without empirical multi-step accuracy guarantees. "
+                "Empirical validation is limited to one-step-ahead forecasting (MAE 0.771)."
+            )
+        else:
+            st.success(
+                f"✅ **Empirically Validated Baseline:** At horizon = 1s (t+1), persistence forecast = "
+                f"**{proj_pred['predicted_count']} people** (Congestion: **{proj_pred['congestion_level']}**). "
+                "Verified on 15% test split outperforming Random Forest."
+            )
 
 # Historical Time Series Chart
 st.write("")
@@ -484,7 +570,8 @@ else:
 
     st.caption(
         f"🔴 Red circle indicates the latest historical observation ({selected_pred['latest_count']} people at t = {selected_pred['last_timestamp']:.0f}s). "
-        f"Under persistence, the one-step forecast for t+1 is {selected_pred['predicted_count']} people."
+        f"Under persistence, the one-step forecast for t+1 is {selected_pred['predicted_count']} people (classified as {sel_level}). "
+        "This historical series is completely separate and decoupled from single-frame visual estimates."
     )
 
 st.write("---")

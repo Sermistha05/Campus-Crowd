@@ -65,6 +65,9 @@ DEFAULT_CONFIG = {
         "baseline": {
             "name": "Persistence",
             "description": "One-step-ahead persistence baseline: y_hat_{t+1} = y_t",
+            "horizon_steps": 1,
+            "sampling_rate_seconds": 1,
+            "scope_notice": "Historical research dataset (Stadium 2023) at 1 fps. Evaluated for one-step-ahead forecasting (t+1). Multi-step repeated persistence is a baseline assumption without empirical accuracy guarantees.",
         }
     },
 }
@@ -334,12 +337,92 @@ def _resolve_location_data(
     )
 
 
+def classify_forecast_congestion(
+    forecast_count: Union[int, float],
+    config: Optional[Dict[str, Any]] = None,
+    horizon_steps: int = 1,
+    raise_on_invalid: bool = False,
+) -> Dict[str, Any]:
+    """Classify a forecasted crowd count into a congestion level with horizon metadata.
+
+    Args:
+        forecast_count: Numeric forecasted crowd count.
+        config: Optional configuration dictionary.
+        horizon_steps: Forecast horizon in time steps (1 step = 1 second at 1 fps).
+        raise_on_invalid: If True, raise ValueError on negative/None/NaN/non-numeric counts or non-positive horizon.
+
+    Returns:
+        Dictionary with congestion level ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL'),
+        label, color, description, threshold rules, horizon metadata, and historical labels.
+
+    Raises:
+        ValueError: If raise_on_invalid is True and inputs are invalid.
+    """
+    if raise_on_invalid:
+        if not isinstance(horizon_steps, int) or horizon_steps < 1:
+            raise ValueError(f"horizon_steps must be a positive integer >= 1, got: {horizon_steps}")
+    else:
+        if not isinstance(horizon_steps, int) or horizon_steps < 1:
+            horizon_steps = 1
+
+    level_info = classify_crowd_level(forecast_count, config=config, raise_on_invalid=raise_on_invalid)
+
+    val = (
+        float(forecast_count)
+        if forecast_count is not None
+        and not (isinstance(forecast_count, float) and np.isnan(forecast_count))
+        and not isinstance(forecast_count, str)
+        else 0.0
+    )
+    if val < 0.0:
+        val = 0.0
+
+    is_repeated = horizon_steps > 1
+    if is_repeated:
+        horizon_label = f"{horizon_steps}-step ahead projection (t+{horizon_steps}, {horizon_steps}s)"
+        horizon_note = (
+            f"Repeated-persistence projection is a baseline assumption (y_hat_{{t+{horizon_steps}}} = y_t). "
+            "Empirical model validation on this dataset is established for one-step-ahead forecasting (t+1); "
+            "longer horizons do not carry empirical performance guarantees."
+        )
+    else:
+        horizon_label = "1-step ahead forecast (t+1, 1s)"
+        horizon_note = (
+            "One-step-ahead persistence forecast (y_hat_{t+1} = y_t) evaluated on 15% test split "
+            "(MAE: 0.771 people)."
+        )
+
+    return {
+        "level": level_info["level"],
+        "congestion_level": level_info["level"],
+        "key": level_info.get("key", level_info["level"].lower()),
+        "label": level_info["label"],
+        "color": level_info["color"],
+        "description": level_info["description"],
+        "threshold_min": level_info.get("threshold_min", 0),
+        "threshold_max": level_info.get("threshold_max", float("inf")),
+        "range_str": level_info.get("range_str", ""),
+        "forecast_count": val,
+        "integer_forecast": int(round(val)),
+        "horizon_steps": horizon_steps,
+        "horizon_label": horizon_label,
+        "is_repeated_persistence": is_repeated,
+        "horizon_note": horizon_note,
+        "data_label": "Historical Stadium 2023 Research Dataset (1 fps) - Not Live Campus Telemetry",
+        "is_live": False,
+        "is_historical_baseline": True,
+        "is_illustrative": True,
+        "disclaimer": level_info.get("disclaimer", ""),
+    }
+
+
 def predict_location(
     df: pd.DataFrame,
     location_identifier: Union[int, str, float],
     config: Optional[Dict[str, Any]] = None,
+    horizon_steps: int = 1,
 ) -> Dict[str, Any]:
-    """Generate a one-step-ahead persistence baseline forecast for a location.
+    """Generate a persistence baseline forecast for a location.
 
     The baseline forecast posits y_hat_{t+1} = y_t (the next count equals the
     latest observed count). This model is currently preserved because it outperforms
@@ -349,20 +432,47 @@ def predict_location(
         df: Validated crowd observations DataFrame.
         location_identifier: PAR ID (int/str) or camera name (e.g. 'Tunnel A').
         config: Optional configuration dictionary.
+        horizon_steps: Forecast horizon in steps (default 1). For horizon > 1,
+                       repeated persistence is projected as a baseline assumption.
 
     Returns:
-        Dictionary with location metadata, latest count, forecast, timestamp, and method.
+        Dictionary with location metadata, latest count, forecast, timestamp,
+        congestion level, horizon metadata, and historical provenance.
+
+    Raises:
+        ValueError: If df is empty/None, location not found, or horizon_steps < 1.
     """
+    if df is None or df.empty:
+        raise ValueError("Cannot predict for empty or None DataFrame.")
+
+    if not isinstance(horizon_steps, int) or horizon_steps < 1:
+        raise ValueError(f"horizon_steps must be a positive integer >= 1, got {horizon_steps}")
+
     loc_df = _resolve_location_data(df, location_identifier)
     loc_sorted = loc_df.sort_values("timestamp")
 
-    latest_row = loc_sorted.iloc[-1]
-    latest_count = max(0, int(round(float(latest_row["num_people"]))))
+    if loc_sorted.empty:
+        raise ValueError(f"No observations available for location '{location_identifier}'")
 
-    # Persistence forecast: one-step-ahead prediction equals latest observation
+    latest_row = loc_sorted.iloc[-1]
+    raw_people = latest_row["num_people"]
+    if pd.isna(raw_people):
+        raise ValueError(f"Latest count is missing/NaN for location '{location_identifier}'")
+
+    latest_count = max(0, int(round(float(raw_people))))
+
+    # Persistence forecast: predicted count equals latest observation
     predicted_count = latest_count
 
-    level_info = classify_crowd_level(predicted_count, config)
+    method_str = (
+        "Persistence baseline (y_hat_{t+1} = y_t)"
+        if horizon_steps == 1
+        else f"Repeated persistence projection (baseline assumption: y_hat_{{t+{horizon_steps}}} = y_t)"
+    )
+
+    forecast_info = classify_forecast_congestion(
+        predicted_count, config=config, horizon_steps=horizon_steps, raise_on_invalid=False
+    )
 
     return {
         "par_id": int(latest_row["PAR_id"]),
@@ -370,32 +480,47 @@ def predict_location(
         "last_timestamp": float(latest_row["timestamp"]),
         "latest_count": latest_count,
         "predicted_count": predicted_count,
-        "method": "Persistence baseline (y_hat_{t+1} = y_t)",
+        "method": method_str,
         "data_source": "Historical Stadium 2023 research dataset (1 fps)",
+        "data_label": forecast_info["data_label"],
         "is_live": False,
         "is_historical_baseline": True,
-        "crowd_level": level_info["label"],
-        "crowd_level_key": level_info["key"],
-        "crowd_level_color": level_info["color"],
-        "crowd_level_description": level_info["description"],
+        "forecast_horizon": forecast_info["horizon_label"],
+        "forecast_horizon_steps": horizon_steps,
+        "is_repeated_persistence": forecast_info["is_repeated_persistence"],
+        "horizon_note": forecast_info["horizon_note"],
+        "congestion_level": forecast_info["level"],
+        "crowd_level": forecast_info["label"],
+        "crowd_level_level": forecast_info["level"],
+        "crowd_level_key": forecast_info["key"],
+        "crowd_level_color": forecast_info["color"],
+        "crowd_level_description": forecast_info["description"],
+        "threshold_rules": forecast_info["range_str"],
+        "threshold_min": forecast_info["threshold_min"],
+        "threshold_max": forecast_info["threshold_max"],
+        "disclaimer": forecast_info["disclaimer"],
     }
 
 
 def get_all_location_predictions(
     df: pd.DataFrame,
     config: Optional[Dict[str, Any]] = None,
+    horizon_steps: int = 1,
 ) -> List[Dict[str, Any]]:
     """Generate latest baseline forecasts for all locations in the dataset.
 
     Args:
         df: Validated crowd observations DataFrame.
         config: Optional configuration dictionary.
+        horizon_steps: Forecast horizon in steps (default 1).
 
     Returns:
         List of prediction dictionaries sorted by PAR ID.
     """
+    if df is None or df.empty:
+        raise ValueError("Cannot predict for empty or None DataFrame.")
     par_ids = sorted(df["PAR_id"].unique())
-    return [predict_location(df, pid, config) for pid in par_ids]
+    return [predict_location(df, pid, config, horizon_steps=horizon_steps) for pid in par_ids]
 
 
 def get_location_history(
