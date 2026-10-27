@@ -1,1 +1,297 @@
-<!-- https://github.com/Sermistha05/Campus-Crowd.git -->
+# Campus Crowd Density & Congestion Prediction System
+
+An operational research prototype and machine learning pipeline for monitoring pedestrian crowd flow, generating short-term density forecasts, and evaluating congestion prediction models across campus bottleneck locations.
+
+---
+
+## 1. Project Overview & Problem Statement
+
+Managing pedestrian congestion in educational institutions, transit hubs, and event complexes is essential for pedestrian safety, smooth transit, and emergency preparedness. Narrow corridors, stairwells, and entry tunnels often experience sudden surges during class changeovers or scheduled events.
+
+This project provides:
+1. **A validated data processing pipeline** that ingests, cleans, and validates high-frequency pedestrian crowd observations.
+2. **A comparative time-series forecasting framework** evaluating baseline and machine learning models under strict chronological splits without data leakage.
+3. **An explainability module** quantifying feature importance to explain why the persistence baseline outperforms more complex non-linear regressors.
+4. **An interactive Streamlit monitoring dashboard** (`app/streamlit_app.py`) presenting location-wise counts, calibrated cross-location comparisons, historical flow trends, and benchmark evaluation metrics.
+
+---
+
+## 2. Dataset Source & Research Limitations
+
+> [!IMPORTANT]
+> **Dataset Origin:** The current system uses historical crowd-flow research data from the **Stadium 2023** study. It contains observations captured at 1 frame per second (1 fps) across six monitoring tunnels:
+> - **Tunnel A** (PAR ID 1)
+> - **Tunnel B** (PAR ID 2)
+> - **Tunnel C** (PAR ID 3)
+> - **Tunnel D** (PAR ID 4)
+> - **Tunnel E** (PAR ID 5)
+> - **Tunnel F** (PAR ID 6)
+>
+> **Notice on Scope:** This dataset is **not** live video telemetry from this college campus and does **not** reflect real-time campus conditions. The system does not currently connect to live cameras or perform real-time video detection.
+
+### Illustrative Crowd Density Thresholds
+Density classifications displayed in the dashboard (`Low`, `Moderate`, `High`, `Critical`) are provisional heuristics configured in `configs/config.yaml`. They are designed for interface and pipeline demonstration and **must not** be interpreted as validated physical venue safety bounds or structural fire limits.
+
+| Level | Range (people) | Color Code | Illustrative Operational Description |
+| :--- | :---: | :---: | :--- |
+| **Low** | 0 – 15 | Green (`#28a745`) | Free pedestrian flow, minimal crowd accumulation |
+| **Moderate** | 16 – 40 | Amber (`#ffc107`) | Noticeable crowd presence, steady normal circulation |
+| **High** | 41 – 70 | Orange (`#fd7e14`) | Dense flow, potential localized transit bottlenecks |
+| **Critical** | > 70 | Red (`#dc3545`) | Severe density, restricted movement, intervention recommended |
+
+---
+
+## 3. Architecture & Directory Structure
+
+```text
+campus-crowd-density/
+├── app/
+│   └── streamlit_app.py          # Interactive Streamlit monitoring dashboard
+├── configs/
+│   └── config.yaml               # System paths, illustrative thresholds, model parameters
+├── data/
+│   ├── external/                 # External raw research datasets
+│   ├── processed/
+│   │   └── stadium_2023_validated.csv  # Cleaned, validated research dataset
+│   └── raw/
+│       └── visual/               # Visual crowd datasets and sample images
+├── models/
+│   ├── artifacts/                # Model artifacts, weights and feature encoders
+│   └── trained/                  # Serialized trained estimators
+├── reports/
+│   ├── figures/                  # Generated plots and figures
+│   │   ├── rf_feature_importance.png
+│   │   ├── sample_overlay.jpg
+│   │   ├── stadium_counts_by_par.png
+│   │   ├── stadium_counts_over_time.png
+│   │   └── stadium_crowd_distribution.png
+│   └── results/                  # Reproducible evaluation CSV benchmarks
+│       ├── baseline_results.csv
+│       ├── improved_model_comparison.csv
+│       ├── model_comparison.csv
+│       ├── rf_feature_importance.csv
+│       └── rf_feature_importance_by_location.csv
+├── src/
+│   ├── data/
+│   │   ├── inspect_dataset.py    # Raw CSV schema and distribution inspector
+│   │   ├── run_eda.py            # Generates EDA figures and processed dataset
+│   │   └── validate_campus_dataset.py # Comprehensive schema & continuity validator
+│   ├── explainability/
+│   │   └── feature_importance.py # Random Forest MDI feature importance analysis
+│   ├── models/
+│   │   ├── baseline_forecast.py  # Persistence and historical mean baselines
+│   │   ├── evaluate_forecast.py  # Chronological model benchmark & comparison
+│   │   └── train_forecast_model.py # Random Forest regressor training
+│   ├── pipeline/
+│   │   └── predict_crowd.py      # Core data loading, prediction & classification layer
+│   └── vision/                   # Computer vision crowd counting package
+│       ├── __init__.py           # Package exports
+│       ├── density_map.py        # Density integration, heatmaps & blending
+│       ├── estimator.py          # High-level VisualCrowdEstimator interface
+│       ├── inference.py          # Single-image inference API and CLI
+│       ├── models.py             # Pretrained CSRNet architecture & specifications
+│       └── preprocess.py         # Multi-source image ingestion & normalization
+├── tests/
+│   ├── test_classification.py    # Tests for crowd-level classification thresholds
+│   ├── test_config.py            # Tests for config loading and fallbacks
+│   ├── test_predict_crowd.py     # Tests for data validation & baseline predictions
+│   ├── test_vision_density_map.py# Tests for density map operations & synthesis
+│   ├── test_vision_inference.py  # Tests for estimator schema, mock fallback & specs
+│   └── test_vision_preprocess.py # Tests for image validation, dims & normalization
+├── requirements.txt              # Environment dependencies
+└── README.md                     # Project documentation
+```
+
+---
+
+## 4. Model Evaluation, Benchmarking & Explainability
+
+### Evaluation Protocol
+All model evaluations adhere to strict time-series forecasting principles:
+- **Chronological Splitting:** 70% Training, 15% Validation (for hyperparameter tuning), and 15% Test.
+- **Zero Future Leakage:** Lags and rolling averages are calculated strictly using preceding observations (`counts.shift(1)`).
+- **Identical Test Observations:** All models are evaluated on the exact same test records for each location.
+
+### Empirical Test Benchmark Results
+Averaged across all six monitoring stations:
+
+| Model | Test MAE (people) | Test RMSE (people) | Evaluation Takeaway |
+| :--- | :---: | :---: | :--- |
+| **Persistence Baseline** | **1.334** | **1.889** | **Top Performer.** One-step projection $\hat{y}_{t+1} = y_t$ captures high autocorrelation. |
+| **Tuned Random Forest** | 1.528 | 2.041 | Lags $[1, 2, 3, 5, 10]$ and rolling windows; introduces minor tree variance. |
+| **Training Mean** | 13.728 | 15.246 | Static baseline; fails to reflect dynamic crowd fluctuations. |
+
+*Note: These figures represent measured experimental results on the validated research dataset and serve as an empirical benchmark, not guaranteed outcomes for future datasets.*
+
+### Feature Importance & Explainability
+Analysis of the Random Forest regressor via Mean Decrease in Impurity (MDI) reveals:
+- **`lag_1` (Immediate preceding second):** Accounts for **83.8%** of mean feature importance across all locations.
+- **Rolling Means (`rolling_mean_5`, `rolling_mean_10`):** Account for approximately **7.2%** and **7.3%** respectively.
+- **Distant Lags (`lag_2` through `lag_10`):** Account for under **1%** each.
+
+**Why Persistence Wins:** Because the time series is sampled at high frequency (1 fps), pedestrian counts exhibit high autocorrelation ($r \approx 0.99$ between $t$ and $t-1$). Multi-tree estimators attempt to fit non-linear interactions across distant lags, which introduces slight estimation variance without adding new predictive signal for one-step-ahead forecasts. Consequently, the persistence baseline is retained as the production forecasting model.
+
+### Metric Definitions
+- **MAE (Mean Absolute Error):**  
+  $$\text{MAE} = \frac{1}{N} \sum_{i=1}^N |y_i - \hat{y}_i|$$  
+  Measures the average magnitude of errors in raw count units (number of people), treating all error deviations linearly.
+- **RMSE (Root Mean Squared Error):**  
+  $$\text{RMSE} = \sqrt{\frac{1}{N} \sum_{i=1}^N (y_i - \hat{y}_i)^2}$$  
+  Squaring error terms before averaging penalizes occasional large spikes or abrupt flow shifts more heavily than MAE.
+
+---
+
+## 5. Visual Crowd Density Estimation Module
+
+In addition to historical time-series forecasting, the system includes a dedicated computer vision package under `src/vision/` for estimating instantaneous crowd counts and spatial density maps from single static images.
+
+### Pretrained Model Architecture & Investigation: CSRNet
+
+| Attribute | Specification |
+| :--- | :--- |
+| **Model** | **CSRNet** (Congested Scene Recognition Network) |
+| **Reference** | Y. Li, X. Zhang, D. Chen, *"CSRNet: Dilated Convolutional Neural Networks for Understanding the Highly Congested Scenes"*, CVPR 2018 ([arXiv:1802.10062](https://arxiv.org/abs/1802.10062)) |
+| **License** | Permissive **MIT License** |
+| **Frontend** | First 10 convolutional layers of VGG-16 (conv1_1 to conv4_3) with 3 max-pooling layers ($8\times$ spatial downsampling) |
+| **Backend** | 6 dilated convolutional layers (dilation rate $d=2$, kernel size $3\times 3$), expanding receptive field without downsampling |
+| **Output Layer** | $1\times 1$ convolution mapping 64 channels to a single continuous 2D density map ($D$) |
+| **Input Specs** | 3-channel RGB image normalized with ImageNet parameters ($\mu = [0.485, 0.456, 0.406], \sigma = [0.229, 0.224, 0.225]$) |
+| **Count Estimation** | Spatial integral over the continuous density map: $\hat{N} = \sum_{x, y} D(x, y)$ |
+| **Checkpoint Size** | $\approx 65.2\text{ MB}$ (`.pth` checkpoint trained on ShanghaiTech Part A / B) |
+
+### Dependency Status & Installation Guide
+
+To adhere to minimal-footprint development, the virtual environment currently includes lightweight baseline vision libraries:
+- **Installed:** `opencv-python (5.0.0)`, `pillow (12.3.0)`, `scipy (1.18.1)`, `numpy (2.2.6)`, `streamlit (1.55.0)`
+- **Missing / Pending:** `torch` (PyTorch) and `torchvision` (~150 MB CPU wheel or >2 GB CUDA wheel).
+
+> [!NOTE]
+> **Deterministic Mock Fallback:** When PyTorch or checkpoint weights are not present, the vision module automatically operates in a robust **Mock Mode** (`status: "mock_mode"`). It validates images, performs spatial padding, computes heuristic estimates, generates synthetic Gaussian density maps, and produces colorized overlays. This ensures all unit tests, CLI pipelines, and dashboard interfaces run with 100% test coverage without downloading multi-gigabyte models or weights.
+
+To enable full deep learning neural inference with PyTorch:
+```bash
+# Install PyTorch and Torchvision (CPU version for Windows AMD64)
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+
+# Place weights in models/artifacts/
+# (e.g. models/artifacts/csrnet_shanghaitech_a.pth)
+```
+
+### Running Visual Inference
+
+#### 1. Inspect Model Specifications & Dependency Status
+```bash
+python src/vision/inference.py --info
+```
+
+#### 2. Run Single-Image Inference via CLI
+```bash
+python src/vision/inference.py --image data/raw/visual/sample_corridor.jpg --output reports/figures/sample_overlay.jpg
+```
+Output:
+```text
+=== Visual Crowd Estimation Result ===
+  Model Name          : CSRNet (Mock Mode)
+  Status              : mock_mode
+  Image Shape (H,W,C) : (480, 640, 3)
+  Estimated Count     : 28.6 people (Integer: 29)
+  Illustrative Level  : Moderate (Noticeable crowd, normal circulation)
+  Inference Time      : 113.3 ms
+  Live Telemetry      : False (Independent static image estimation)
+=======================================
+```
+
+#### 3. Programmatic Python API
+```python
+from src.vision.inference import estimate_crowd_from_image
+
+prediction = estimate_crowd_from_image("data/raw/visual/sample_corridor.jpg")
+print(f"Count: {prediction.estimated_count:.1f} ({prediction.crowd_level['label']})")
+print(f"Density Map Shape: {prediction.density_map.shape}")
+```
+
+### Decoupling & Research Governance
+- **Independent Operations:** Visual crowd estimation operates strictly on individual uploaded static frames.
+- **Not Live Telemetry:** Image estimates are explicitly marked `is_live_telemetry: False` and do not simulate campus CCTV streaming.
+- **Pipeline Integration:** In an operational deployment, instantaneous visual counts ($y_t$) serve as the entrypoint observations fed into the temporal persistence forecast baseline ($\hat{y}_{t+1} = y_t$).
+
+---
+
+## 6. Getting Started & Execution
+
+### Prerequisites
+- Python 3.10+ (compatible with the local virtual environment `.venv`)
+- Standard scientific stack: Pandas, NumPy, Scikit-learn, OpenCV, Pillow, Altair, Streamlit, PyYAML
+
+### Running Tests
+Execute the comprehensive 39-test suite covering time-series forecasting, crowd classification, image preprocessing, density map operations, and visual inference:
+```bash
+python -m unittest discover tests
+```
+
+### Running Visual Crowd Inference
+```bash
+# Verify model architecture specifications and dependency status
+python src/vision/inference.py --info
+
+# Estimate crowd count on sample corridor image and save blended heatmap
+python src/vision/inference.py --image data/raw/visual/sample_corridor.jpg --output reports/figures/sample_overlay.jpg
+```
+
+### Running Data Validation & EDA
+Inspect raw datasets and validate timestamp continuity:
+```bash
+python src/data/validate_campus_dataset.py
+python src/data/run_eda.py
+```
+
+### Running Model Benchmarks & Explainability
+Reproduce model comparisons and generate feature importance reports:
+```bash
+python src/models/evaluate_forecast.py
+python src/explainability/feature_importance.py
+```
+Benchmark tables and plots are saved in `reports/results/` and `reports/figures/`.
+
+### Launching the Streamlit Dashboard
+Start the interactive monitoring dashboard:
+```bash
+streamlit run app/streamlit_app.py
+```
+Access the application in your browser at `http://localhost:8501`.
+
+Dashboard features:
+- **Metric Cards:** Displays monitored tunnel counts, aggregate recorded people, forecast baseline method, and peak density status.
+- **Location Summary Table:** Formatted view of all camera locations, current counts, baseline forecasts, and timestamps.
+- **Calibrated Cross-Location Chart:** Clear Altair bar chart with proper y-axis scaling (avoiding overlapping duplicate bars).
+- **Location Deep-Dive & Historical Trend:** Interactive selector with variable historical observation windows (120s, 300s, 600s, full recording) showing historical trajectory and the projected $t+1$ forecast point.
+- **Explainability & Benchmark Section:** Embedded empirical results table and metric definitions.
+- **Visual Crowd Estimation Section:** Interactive static image uploader and sample frame selector displaying instantaneous count estimates, illustrative congestion badges, density heatmaps, and blended overlays.
+
+---
+
+## 7. Campus Integration & Migration Guide
+
+To replace the research dataset with authorized, location-specific data from your campus:
+
+1. **Camera Feed & Sensor Integration:**
+   - Deploy authorized RTSP/CCTV IP cameras or automated door/turnstile sensors at campus corridors, libraries, or dining halls.
+   - Set up an ingestion service to log timestamped count observations into a standard tabular schema (`timestamp`, `num_people`, `cam_name`, `PAR_id`).
+2. **Data Ingestion Path Configuration:**
+   - Update `data.processed_path` in `configs/config.yaml` to point to your new dataset.
+3. **Calibrating Capacity Thresholds:**
+   - Measure physical corridor dimensions, door widths, and maximum safe occupancy in consultation with campus facility managers.
+   - Update the illustrative thresholds under `crowd_levels.thresholds` in `configs/config.yaml` with your campus-specific limits.
+4. **Validation:**
+   - Run `python src/data/validate_campus_dataset.py` on the campus data to verify timestamp continuity, zero negative counts, and lack of duplicate keys.
+
+---
+
+## 8. Future Scope
+
+1. **Edge Visual Crowd Counting:**
+   - Integrate deep learning density estimation models (e.g., CSRNet, DM-Count, or YOLO head-detection) on edge accelerators (NVIDIA Jetson) to compute counts locally without streaming raw video, preserving student privacy.
+2. **Spatial Campus Map Integration:**
+   - Connect the Streamlit dashboard to a 2D/3D campus floor plan (e.g., Folium / Mapbox / Leaflet) displaying real-time heatmaps overlaid directly on building maps.
+3. **Spatio-Temporal Network Modeling:**
+   - For multi-minute forecasting horizons ($t+5$ min, $t+15$ min), transition from independent univariate models to Spatio-Temporal Graph Convolutional Networks (STGCN) to model how congestion flows from one building or tunnel to adjacent pathways.
