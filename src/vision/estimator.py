@@ -199,7 +199,7 @@ class VisualCrowdEstimator:
                 density_map=None,
                 density_map_visualization=None,
                 overlay_visualization=None,
-                crowd_level={"label": "Error", "color": "#dc3545", "description": self.status_message},
+                crowd_level={"label": "Error", "level": "UNKNOWN", "color": "#dc3545", "description": self.status_message},
                 is_live_telemetry=False,
                 is_historical_baseline=False,
                 method_description="Inference aborted due to incompatible checkpoint",

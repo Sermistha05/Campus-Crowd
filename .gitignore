@@ -29,3 +29,15 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Generated reports and temporary outputs
+reports/results/
+reports/figures/
+
+# External datasets and downloaded repositories
+external/
+
+# Test and tool caches
+.pytest_cache/
+.coverage
+

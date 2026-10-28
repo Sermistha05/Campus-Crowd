@@ -70,6 +70,47 @@ DEFAULT_CONFIG = {
             "scope_notice": "Historical research dataset (Stadium 2023) at 1 fps. Evaluated for one-step-ahead forecasting (t+1). Multi-step repeated persistence is a baseline assumption without empirical accuracy guarantees.",
         }
     },
+    "campus_map": {
+        "disclaimer": "Demonstration coordinates for illustrative visualization only. Tunnel stations A-F from historical research dataset do not represent physical campus locations.",
+        "is_demo_coords": True,
+        "center": {
+            "latitude": 37.8719,
+            "longitude": -122.2585,
+            "default_zoom": 15,
+        },
+        "locations": {
+            "Tunnel A": {
+                "latitude": 37.8725,
+                "longitude": -122.2605,
+                "site_name": "North Corridor (Demo Station A)",
+            },
+            "Tunnel B": {
+                "latitude": 37.8732,
+                "longitude": -122.2590,
+                "site_name": "Science Concourse (Demo Station B)",
+            },
+            "Tunnel C": {
+                "latitude": 37.8718,
+                "longitude": -122.2575,
+                "site_name": "Central Plaza Walkway (Demo Station C)",
+            },
+            "Tunnel D": {
+                "latitude": 37.8705,
+                "longitude": -122.2580,
+                "site_name": "South Campus Gate (Demo Station D)",
+            },
+            "Tunnel E": {
+                "latitude": 37.8710,
+                "longitude": -122.2610,
+                "site_name": "West Arcade Tunnel (Demo Station E)",
+            },
+            "Tunnel F": {
+                "latitude": 37.8722,
+                "longitude": -122.2560,
+                "site_name": "East Transit Hub (Demo Station F)",
+            },
+        },
+    },
 }
 
 LEVEL_MAPPING = {
@@ -545,6 +586,124 @@ def get_location_history(
         history = history.iloc[-max_points:]
 
     return history.reset_index(drop=True)
+
+
+def _hex_to_rgb(hex_code: str, alpha: int = 200) -> List[int]:
+    """Convert hex color string (e.g. '#28a745') to [R, G, B, A] list."""
+    if not isinstance(hex_code, str):
+        return [100, 116, 139, alpha]
+    clean_hex = hex_code.strip().lstrip("#")
+    if len(clean_hex) == 6:
+        try:
+            return [int(clean_hex[i : i + 2], 16) for i in (0, 2, 4)] + [alpha]
+        except ValueError:
+            pass
+    return [100, 116, 139, alpha]
+
+
+def _validate_coordinate(val: Any, min_val: float, max_val: float) -> Optional[float]:
+    """Validate numeric coordinate within min/max bounds. Returns None if invalid."""
+    if val is None:
+        return None
+    try:
+        fval = float(val)
+        if np.isnan(fval) or np.isinf(fval):
+            return None
+        if min_val <= fval <= max_val:
+            return fval
+        return None
+    except (TypeError, ValueError):
+        return None
+
+
+def get_campus_map_config(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Get campus map configuration with default demonstration layout fallback.
+
+    Args:
+        config: Optional configuration dictionary.
+
+    Returns:
+        Campus map configuration dict.
+    """
+    if config is not None and "campus_map" in config:
+        return config["campus_map"]
+    loaded = load_config()
+    return loaded.get("campus_map", DEFAULT_CONFIG["campus_map"])
+
+
+def get_campus_map_data(
+    df: pd.DataFrame,
+    config: Optional[Dict[str, Any]] = None,
+    horizon_steps: int = 1,
+) -> pd.DataFrame:
+    """Generate spatial map dataset merging baseline forecasts with campus coordinates.
+
+    Handles missing coordinates, invalid location records, and unconfigured locations
+    gracefully without failing.
+
+    Args:
+        df: Validated crowd observations DataFrame.
+        config: Optional configuration dictionary.
+        horizon_steps: Forecast horizon in steps (default 1).
+
+    Returns:
+        DataFrame with location metrics, coordinates, and congestion indicators.
+    """
+    if df is None or df.empty:
+        raise ValueError("Cannot generate map data for empty or None DataFrame.")
+
+    map_cfg = get_campus_map_config(config)
+    loc_coords = map_cfg.get("locations", {})
+    is_demo = bool(map_cfg.get("is_demo_coords", True))
+    disclaimer = map_cfg.get("disclaimer", "Demonstration coordinates only.")
+
+    predictions = get_all_location_predictions(df, config=config, horizon_steps=horizon_steps)
+
+    records = []
+    for pred in predictions:
+        cam = pred["camera"]
+        par_id = pred["par_id"]
+
+        # Look up coordinates in map configuration by camera name or par_id string
+        loc_info = loc_coords.get(cam) or loc_coords.get(str(par_id)) or {}
+
+        raw_lat = loc_info.get("latitude")
+        raw_lon = loc_info.get("longitude")
+        site_name = loc_info.get("site_name", f"{cam} (PAR {par_id})")
+
+        lat = _validate_coordinate(raw_lat, min_val=-90.0, max_val=90.0)
+        lon = _validate_coordinate(raw_lon, min_val=-180.0, max_val=180.0)
+        has_coords = (lat is not None and lon is not None)
+
+        pred_cnt = pred["predicted_count"]
+        # Marker radius in meters for PyDeck scatterplot
+        radius = float(np.clip(25.0 + pred_cnt * 2.5, 25.0, 75.0))
+        color_rgb = _hex_to_rgb(pred["crowd_level_color"], alpha=210)
+
+        records.append({
+            "location_name": cam,
+            "site_name": site_name,
+            "par_id": par_id,
+            "latitude": lat if has_coords else np.nan,
+            "longitude": lon if has_coords else np.nan,
+            "has_valid_coords": has_coords,
+            "latest_count": pred["latest_count"],
+            "predicted_count": pred_cnt,
+            "congestion_level": pred.get("congestion_level", "LOW"),
+            "crowd_level": pred["crowd_level"],
+            "crowd_level_color": pred["crowd_level_color"],
+            "color_rgb": color_rgb,
+            "radius_size": radius,
+            "forecast_horizon": pred.get("forecast_horizon", "1s (t+1)"),
+            "horizon_steps": horizon_steps,
+            "is_demo_coords": is_demo,
+            "last_timestamp": pred["last_timestamp"],
+            "threshold_rules": pred.get("threshold_rules", ""),
+            "data_label": pred.get("data_label", "Historical Stadium 2023 Research Data"),
+            "disclaimer": disclaimer,
+        })
+
+    return pd.DataFrame(records)
 
 
 def main():

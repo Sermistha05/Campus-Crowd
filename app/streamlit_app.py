@@ -16,6 +16,7 @@ from typing import Any, Dict
 
 import altair as alt
 import pandas as pd
+import pydeck as pdk
 import streamlit as st
 
 # Ensure project root and .venv site-packages are on sys.path
@@ -35,6 +36,8 @@ from src.pipeline.predict_crowd import (
     predict_location,
     get_congestion_rules,
     classify_forecast_congestion,
+    get_campus_map_data,
+    get_campus_map_config,
 )
 
 # -----------------------------------------------------------------------------
@@ -309,7 +312,7 @@ with tab_overview:
         "⚠️ **Historical Dataset Scope Notice:** These forecasts are computed from historical 1 fps research data "
         "(Stadium 2023), NOT live campus telemetry. Under 1-step persistence, Forecasted Count (t+1) equals Latest Count. "
         "Congestion levels (LOW, MEDIUM, HIGH, CRITICAL) are mapped via configurable thresholds in `configs/config.yaml`. "
-        "Image-based visual estimates in Section 5 are completely decoupled."
+        "Image-based visual estimates in Section 6 are completely decoupled."
     )
 
 with tab_chart:
@@ -468,7 +471,7 @@ st.markdown(
 
 with st.expander("⏱️ Forecast Horizon Exploration & Multi-Step Baseline Assumptions", expanded=False):
     st.write(
-        "The persistence baseline assumes future counts equal the latest observed count ($\hat{y}_{t+h} = y_t$). "
+        r"The persistence baseline assumes future counts equal the latest observed count ($\hat{y}_{t+h} = y_t$). "
         "Below you can inspect projected horizons under this baseline assumption."
     )
     proj_col1, proj_col2 = st.columns([1, 2])
@@ -577,9 +580,244 @@ else:
 st.write("---")
 
 # -----------------------------------------------------------------------------
-# Section 3: Model Evaluation, Explainability & Validation Results
+# Section 3: Spatial Campus Map Visualization (Demonstration Layout)
 # -----------------------------------------------------------------------------
-st.subheader("3. Model Evaluation & Benchmark Results")
+st.subheader("3. Spatial Campus Map Visualization (Demonstration Layout)")
+st.write(
+    "Geographic visualization of monitoring stations across campus, presenting latest historical counts, "
+    "one-step-ahead persistence forecasts, and forecasted congestion levels."
+)
+
+st.info(
+    "📍 **Demonstration Layout Notice:** The historical Tunnel A–F monitoring stations originate from the "
+    "Stadium 2023 research dataset and do not represent physical campus locations. Configurable demonstration "
+    "coordinates (`configs/config.yaml`) are displayed around a representative campus layout for spatial prototype "
+    "validation until actual campus GIS coordinates are supplied. Historical forecasts remain separate from "
+    "single-image visual estimates."
+)
+
+# Fetch map dataset using the centralized pipeline function
+map_df = get_campus_map_data(df, config=config, horizon_steps=1)
+map_cfg = get_campus_map_config(config)
+
+# Map controls row
+map_ctrl1, map_ctrl2, map_ctrl3 = st.columns([1.5, 1.2, 1.3])
+
+with map_ctrl1:
+    map_metric = st.selectbox(
+        "Marker Display Metric",
+        options=["Forecasted Next Count (t+1)", "Latest Recorded Count"],
+        index=0,
+        help="Select whether marker tooltips and labels focus on 1-step persistence forecasts or the latest historical observation.",
+    )
+
+with map_ctrl2:
+    map_style_choice = st.selectbox(
+        "Basemap Style",
+        options=["Carto Light", "Carto Dark", "Carto Road"],
+        index=0,
+        help="Map tile style provider (rendered via PyDeck).",
+    )
+
+with map_ctrl3:
+    show_labels = st.checkbox(
+        "Display Station Labels",
+        value=True,
+        help="Overlay station names on top of map markers.",
+    )
+
+# Filter valid coordinates
+valid_map_df = map_df[map_df["has_valid_coords"]].copy()
+missing_map_df = map_df[~map_df["has_valid_coords"]].copy()
+
+if not missing_map_df.empty:
+    unmapped_names = ", ".join(missing_map_df["location_name"].tolist())
+    st.warning(
+        f"⚠️ **Unmapped Stations ({len(missing_map_df)}):** Missing or invalid coordinates for: **{unmapped_names}**. "
+        "These stations are excluded from the spatial map but remain accessible in Section 1 and in the summary table below."
+    )
+
+if valid_map_df.empty:
+    st.error("No valid coordinates available to display on the campus map.")
+else:
+    # Resolve map style
+    style_dict = {
+        "Carto Light": pdk.map_styles.CARTO_LIGHT,
+        "Carto Dark": pdk.map_styles.CARTO_DARK,
+        "Carto Road": pdk.map_styles.CARTO_ROAD,
+    }
+    selected_style = style_dict.get(map_style_choice, pdk.map_styles.CARTO_LIGHT)
+
+    # Initial view state from configuration
+    center_cfg = map_cfg.get("center", {})
+    center_lat = float(center_cfg.get("latitude", 37.8719))
+    center_lon = float(center_cfg.get("longitude", -122.2585))
+    default_zoom = int(center_cfg.get("default_zoom", 15))
+
+    view_state = pdk.ViewState(
+        latitude=center_lat,
+        longitude=center_lon,
+        zoom=default_zoom,
+        pitch=0,
+    )
+
+    # Scatterplot layer for station markers
+    scatter_layer = pdk.Layer(
+        "ScatterplotLayer",
+        data=valid_map_df,
+        get_position=["longitude", "latitude"],
+        get_fill_color="color_rgb",
+        get_radius="radius_size",
+        pickable=True,
+        auto_highlight=True,
+        radius_min_pixels=12,
+        radius_max_pixels=45,
+    )
+
+    layers = [scatter_layer]
+
+    if show_labels:
+        text_layer = pdk.Layer(
+            "TextLayer",
+            data=valid_map_df,
+            get_position=["longitude", "latitude"],
+            get_text="location_name",
+            get_size=13,
+            get_color=[15, 23, 42, 230] if map_style_choice != "Carto Dark" else [241, 245, 249, 230],
+            get_pixel_offset=[0, -22],
+            get_alignment_baseline="'bottom'",
+        )
+        layers.append(text_layer)
+
+    # Tooltip configuration
+    tooltip = {
+        "html": """
+        <div style="font-family: sans-serif; min-width: 200px;">
+            <div style="font-size: 14px; font-weight: bold; margin-bottom: 4px;">{site_name}</div>
+            <div style="font-size: 12px; color: #cbd5e1; margin-bottom: 6px;">Monitoring ID: {location_name} (PAR {par_id})</div>
+            <hr style="border: 0; border-top: 1px solid #475569; margin: 4px 0 8px 0;"/>
+            <div style="font-size: 12px; margin-bottom: 3px;"><strong>Latest Recorded:</strong> {latest_count} people</div>
+            <div style="font-size: 12px; margin-bottom: 3px;"><strong>Forecast (t+1):</strong> {predicted_count} people</div>
+            <div style="font-size: 12px; margin-bottom: 3px;">
+                <strong>Congestion:</strong> <span style="font-weight: bold; color: {crowd_level_color};">{congestion_level} ({crowd_level})</span>
+            </div>
+            <div style="font-size: 11px; color: #94a3b8; margin-bottom: 4px;">Rule: {threshold_rules} people</div>
+            <div style="font-size: 10px; color: #f59e0b; margin-top: 6px;">⚠️ Prototype demo coordinates (not live telemetry)</div>
+        </div>
+        """,
+        "style": {
+            "backgroundColor": "#0f172a",
+            "color": "#f8fafc",
+            "fontSize": "12px",
+            "borderRadius": "8px",
+            "padding": "10px 12px",
+            "boxShadow": "0 4px 12px rgba(0,0,0,0.3)",
+        },
+    }
+
+    try:
+        deck = pdk.Deck(
+            layers=layers,
+            initial_view_state=view_state,
+            map_style=selected_style,
+            tooltip=tooltip,
+        )
+        st.pydeck_chart(deck, use_container_width=True)
+    except Exception as map_err:
+        st.warning(f"PyDeck renderer encountered an issue: {map_err}. Falling back to standard map view.")
+        st.map(valid_map_df, latitude="latitude", longitude="longitude")
+
+# Congestion Legend & Information Row
+leg_col1, leg_col2 = st.columns([1.5, 2.5])
+
+with leg_col1:
+    st.markdown("**Congestion Level Legend:**")
+    st.markdown(
+        """
+        <div style="display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; margin-top: 6px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="display: inline-block; width: 14px; height: 14px; background-color: #28a745; border-radius: 50%;"></span>
+                <strong>LOW:</strong> 0–15 people (Free flow)
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="display: inline-block; width: 14px; height: 14px; background-color: #ffc107; border-radius: 50%;"></span>
+                <strong>MEDIUM:</strong> 16–40 people (Moderate density)
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="display: inline-block; width: 14px; height: 14px; background-color: #fd7e14; border-radius: 50%;"></span>
+                <strong>HIGH:</strong> 41–70 people (Heavy congestion)
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="display: inline-block; width: 14px; height: 14px; background-color: #dc3545; border-radius: 50%;"></span>
+                <strong>CRITICAL:</strong> &gt;70 people (Severe overcrowding)
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+with leg_col2:
+    st.markdown("**Location Markers & Spatial Distribution:**")
+    map_table = map_df[
+        [
+            "location_name",
+            "site_name",
+            "par_id",
+            "latest_count",
+            "predicted_count",
+            "congestion_level",
+            "latitude",
+            "longitude",
+            "has_valid_coords",
+        ]
+    ].copy()
+
+    map_table["Coordinates"] = map_table.apply(
+        lambda r: f"({r['latitude']:.4f}, {r['longitude']:.4f})"
+        if r["has_valid_coords"]
+        else "Missing / Invalid",
+        axis=1,
+    )
+    map_table["Status"] = map_table["has_valid_coords"].apply(
+        lambda v: "Demonstration Coordinate" if v else "Unmapped (Missing GIS)"
+    )
+
+    map_table_display = map_table[
+        [
+            "location_name",
+            "site_name",
+            "latest_count",
+            "predicted_count",
+            "congestion_level",
+            "Coordinates",
+            "Status",
+        ]
+    ].rename(
+        columns={
+            "location_name": "Location",
+            "site_name": "Campus Demo Site",
+            "latest_count": "Latest Count",
+            "predicted_count": "Forecast (t+1)",
+            "congestion_level": "Congestion Level",
+            "Coordinates": "Coordinates (Lat, Lon)",
+            "Status": "Coordinate Status",
+        }
+    )
+
+    st.dataframe(map_table_display, use_container_width=True, hide_index=True)
+
+st.caption(
+    "⚠️ **Operational Notice:** All spatial coordinates are configurable demonstration placeholders. "
+    "Do NOT make real-world facility or crowd control decisions based on demonstration coordinates. "
+    "To configure physical campus coordinates, update the `campus_map.locations` dictionary in `configs/config.yaml`."
+)
+
+st.write("---")
+
+# -----------------------------------------------------------------------------
+# Section 4: Model Evaluation, Explainability & Validation Results
+# -----------------------------------------------------------------------------
+st.subheader("4. Model Evaluation & Benchmark Results")
 st.write(
     "Empirical test results comparing candidate forecasting models across identical chronological test splits (15% test set)."
 )
@@ -652,9 +890,9 @@ else:
 st.write("---")
 
 # -----------------------------------------------------------------------------
-# Section 4: Data Governance & Operational Integration Notice
+# Section 5: Data Governance & Operational Integration Notice
 # -----------------------------------------------------------------------------
-st.subheader("4. Methodological Scope & Campus Deployment Roadmap")
+st.subheader("5. Methodological Scope & Campus Deployment Roadmap")
 
 with st.expander("ℹ️ How to transition from research prototype to campus deployment", expanded=False):
     st.markdown(
@@ -673,9 +911,9 @@ st.caption("Campus Crowd Density Monitoring Prototype | Version 2.0")
 st.write("---")
 
 # -----------------------------------------------------------------------------
-# Section 5: Visual Crowd Estimation (Static Image Inference & Density Map)
+# Section 6: Visual Crowd Estimation (Static Image Inference & Density Map)
 # -----------------------------------------------------------------------------
-st.subheader("5. Visual Crowd Estimation (Static Image Inference)")
+st.subheader("6. Visual Crowd Estimation (Static Image Inference)")
 st.write(
     "Estimate instantaneous pedestrian counts from static imagery using spatial density integration. "
     "This component evaluates uploaded images or sample corridor frames and links the resulting count "
@@ -683,7 +921,7 @@ st.write(
 )
 
 st.markdown(
-    """
+    r"""
     <div class="disclaimer-banner" style="background-color: #e7f3fe; border-left: 5px solid #2196f3; color: #0c5460;">
         <strong>📷 Computer Vision Scope Notice:</strong> Visual estimation computes instantaneous counts 
         from single static images via continuous density map integration (e.g. CSRNet). 
@@ -860,33 +1098,33 @@ if image_to_process is not None:
                 ["🖼️ Density Overlay (Blended)", "🔥 Density Heatmap", "📷 Original Image"]
             )
 
-        with tab_overlay:
-            if vision_pred.overlay_visualization is not None:
+            with tab_overlay:
+                if vision_pred.overlay_visualization is not None:
+                    st.image(
+                        vision_pred.overlay_visualization,
+                        caption=f"Density Overlay ({vision_pred.model_name} | Est: {vision_pred.estimated_count:.1f} people)",
+                        use_container_width=True,
+                    )
+
+            with tab_heatmap:
+                if vision_pred.density_map_visualization is not None:
+                    st.image(
+                        vision_pred.density_map_visualization,
+                        caption=f"Continuous Spatial Density Heatmap ({vis_cmap.upper()} Colormap)",
+                        use_container_width=True,
+                    )
+
+            with tab_original:
                 st.image(
-                    vision_pred.overlay_visualization,
-                    caption=f"Density Overlay ({vision_pred.model_name} | Est: {vision_pred.estimated_count:.1f} people)",
+                    vision_pred.overlay_visualization if vision_pred.overlay_visualization is None else image_to_process,
+                    caption=f"Input Image (Dimensions: {vision_pred.image_shape[1]}x{vision_pred.image_shape[0]} px)",
                     use_container_width=True,
                 )
-
-        with tab_heatmap:
-            if vision_pred.density_map_visualization is not None:
-                st.image(
-                    vision_pred.density_map_visualization,
-                    caption=f"Continuous Spatial Density Heatmap ({vis_cmap.upper()} Colormap)",
-                    use_container_width=True,
-                )
-
-        with tab_original:
-            st.image(
-                vision_pred.overlay_visualization if vision_pred.overlay_visualization is None else image_to_process,
-                caption=f"Input Image (Dimensions: {vision_pred.image_shape[1]}x{vision_pred.image_shape[0]} px)",
-                use_container_width=True,
-            )
 
         # Connection explanation
         with st.expander("🔗 Relationship Between Visual Estimation and Historical Forecasting", expanded=False):
             st.markdown(
-                f"""
+                fr"""
                 - **Scope Notice:** Visual estimation computes an instantaneous spatial count (**{vision_pred.integer_count} people**) from a single static image using continuous density integration.
                 - **Decoupled Architecture:** Image estimates are strictly decoupled from the historical 1 fps persistence time-series forecasting baseline ($\hat{{y}}_{{t+1}} = y_t$, Stadium 2023 dataset). They are **not** combined as a single live telemetry source.
                 - **Provisional Classification:** The image estimate is classified as **{v_level} ({v_label})** using the configurable threshold rules in `configs/config.yaml`.

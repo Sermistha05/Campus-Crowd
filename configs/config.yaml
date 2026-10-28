@@ -71,3 +71,36 @@ vision:
     overlay_alpha: 0.45
   disclaimer: "Visual crowd estimation computes instantaneous counts from static imagery via density integration. It is independent of historical 1 fps persistence time-series forecasting and does NOT represent live campus telemetry."
 
+campus_map:
+  disclaimer: "Demonstration coordinates for illustrative visualization only. Tunnel stations A-F from historical research dataset do not represent physical campus locations."
+  is_demo_coords: true
+  center:
+    latitude: 37.8719
+    longitude: -122.2585
+    default_zoom: 15
+  locations:
+    "Tunnel A":
+      latitude: 37.8725
+      longitude: -122.2605
+      site_name: "North Corridor (Demo Station A)"
+    "Tunnel B":
+      latitude: 37.8732
+      longitude: -122.2590
+      site_name: "Science Concourse (Demo Station B)"
+    "Tunnel C":
+      latitude: 37.8718
+      longitude: -122.2575
+      site_name: "Central Plaza Walkway (Demo Station C)"
+    "Tunnel D":
+      latitude: 37.8705
+      longitude: -122.2580
+      site_name: "South Campus Gate (Demo Station D)"
+    "Tunnel E":
+      latitude: 37.8710
+      longitude: -122.2610
+      site_name: "West Arcade Tunnel (Demo Station E)"
+    "Tunnel F":
+      latitude: 37.8722
+      longitude: -122.2560
+      site_name: "East Transit Hub (Demo Station F)"
+
