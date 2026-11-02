@@ -103,4 +103,8 @@ campus_map:
       latitude: 37.8722
       longitude: -122.2560
       site_name: "East Transit Hub (Demo Station F)"
+    "Tunnel G":
+      latitude: 37.8735
+      longitude: -122.2570
+      site_name: "Robo Park (Demo Station G - PAR 07)"
 

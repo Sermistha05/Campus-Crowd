@@ -295,3 +295,89 @@ To replace the research dataset with authorized, location-specific data from you
    - Connect the Streamlit dashboard to a 2D/3D campus floor plan (e.g., Folium / Mapbox / Leaflet) displaying real-time heatmaps overlaid directly on building maps.
 3. **Spatio-Temporal Network Modeling:**
    - For multi-minute forecasting horizons ($t+5$ min, $t+15$ min), transition from independent univariate models to Spatio-Temporal Graph Convolutional Networks (STGCN) to model how congestion flows from one building or tunnel to adjacent pathways.
+
+---
+
+## 9. Academic Project Summary (BTech CSE / AIML)
+
+### Project Title
+**Campus Crowd Density & Congestion Prediction System**
+
+### Introduction & Problem Statement
+High pedestrian volume across educational campuses, transit interchanges, and event complexes creates localized congestion at bottleneck corridors, entry tunnels, and staircases. Unmonitored surges increase transit friction and present safety risks during emergency egress. This project develops a dual-framework machine learning and computer vision pipeline for real-time crowd estimation, time-series forecasting, and spatial bottleneck visualization.
+
+### Project Objectives
+1. **Time-Series Forecasting:** Formulate and benchmark short-term crowd density prediction under rigorous chronological splits with zero data leakage.
+2. **Computer Vision Inference:** Implement single-frame crowd density estimation using deep dilated convolutional neural networks (CSRNet) with continuous spatial density integration.
+3. **Interpretability & Explainability:** Quantify lag feature importance (MDI) to empirically explain why strong high-frequency autocorrelation favors persistence over complex regressors.
+4. **Control-Center Visualization:** Provide a professional, telemetry-inspired monitoring console with interactive GIS spatial mapping, 3D Infinite Spiral visualizer, and custom dark/light themes.
+
+### Methodology
+- **Data Preprocessing & Validation:** Cleaned and verified 14,775 observations at 1 frame/sec across 6 monitored tunnels from the Stadium 2023 dataset (`data/processed/stadium_2023_validated.csv`).
+- **Forecasting Benchmark Protocol:** 70% Training, 15% Validation, and 15% Test chronological split without future leakage. Tested Persistence Baseline ($\hat{y}_{t+1} = y_t$), Tuned Random Forest (lags $[1, 2, 3, 5, 10]$ and rolling means $[5, 10]$), and Historical Mean Baseline.
+- **Vision Inference Framework:** Pretrained CSRNet (VGG-16 frontend + dilated conv backend, $d=2$) mapping RGB imagery to continuous 2D spatial density maps ($D$), integrated via $\hat{N} = \sum_{x,y} D(x,y)$, with deterministic heuristic mock fallback.
+- **Congestion Classification:** Configurable boundary thresholds (`LOW`: 0–15, `MEDIUM`: 16–40, `HIGH`: 41–70, `CRITICAL`: >70) mapped to operational status indicators.
+
+### Key Experimental Results
+- **Top Performer:** Persistence Baseline achieved **MAE of 1.334** and **RMSE of 1.889** people across test sets.
+- **Random Forest Comparison:** Tuned Random Forest achieved **MAE of 1.528** and **RMSE of 2.041**.
+- **Explainability Finding:** `lag_1` accounts for **83.8% of predictive importance**, proving that multi-tree regressors overfit distant lags in 1 fps data, adding estimation variance without predictive advantage.
+
+---
+
+## 10. Dashboard Architecture: Node & Section Hierarchy
+
+The interactive dashboard console is organized as a hierarchical navigation tree:
+
+```text
+[Root Node] NAVIGATION CONSOLE
+ │
+ ├── [Parent Node 1] LIVE OPERATIONS
+ │    ├── [Leaf Node 1.1] Home
+ │    ├── [Leaf Node 1.2] Crowd Flow & Forecasts
+ │    └── [Leaf Node 1.3] Campus Map
+ │
+ └── [Parent Node 2] ANALYTICS & SYSTEMS
+      ├── [Leaf Node 2.1] Visual Crowd Estimation
+      ├── [Leaf Node 2.2] Model Evaluation
+      └── [Leaf Node 2.3] Deployment & Architecture
+```
+
+### Module Descriptions (What the 6 Sections Do)
+
+1. **Home / Welcome (`Leaf Node 1.1`):**
+   - **Mission Control Hub:** Displays global KPIs including active monitored locations, total recorded crowd counts, peak congestion level, and synchronization status.
+   - **Infinite Spiral Component:** Interactive 3D spiral displaying campus photography from `assets/campus_photos/` (or procedural blueprint cards if awaiting images).
+   - **Operational Scope Notice:** Discloses historical research data origin and provides direct module launch shortcuts.
+
+2. **Crowd Flow & Forecasts (`Leaf Node 1.2`):**
+   - **Cross-Location Comparison:** Tabulates all 6 monitoring stations with latest counts, one-step forecasts ($t+1$), and congestion levels; renders a calibrated cross-location bar chart.
+   - **Single-Station Deep-Dive:** Granular telemetry for any selected camera with horizon exploration ($t+1$ to $t+60$ seconds) and historical time-series trajectory plots (120s to 2400s).
+
+3. **Campus Map (`Leaf Node 1.3`):**
+   - **3D GIS Spatial Intelligence:** Interactive PyDeck map rendering monitoring stations across Carto Dark, Carto Light, or Carto Road tiles.
+   - **Dynamic Marker Styling:** Circle markers sized and colored by active congestion level with rich hover tooltips and coordinate status tables.
+
+4. **Visual Crowd Estimation (`Leaf Node 2.1`):**
+   - **Static Image Ingestion:** Supports upload of user photos (`.jpg`, `.png`) or selection of the default corridor sample.
+   - **Continuous Density Heatmaps:** Generates spatial heatmaps with selectable colormaps (`jet`, `viridis`, `plasma`, etc.) and adjustable alpha overlay blending.
+   - **Decoupled Architecture:** Operates independently of historical 1 fps telemetry and links raw spatial count integrals to illustrative congestion tiers.
+
+5. **Model Evaluation (`Leaf Node 2.2`):**
+   - **Empirical Benchmarks:** Displays test set comparison tables for MAE and RMSE across all candidate forecasting models.
+   - **Feature Importance & Theory:** Outlines the mathematical and empirical reasons why the persistence baseline outperforms multi-tree machine learning models at high sampling frequencies.
+
+6. **Deployment & Architecture (`Leaf Node 2.3`):**
+   - **Operational Roadmap:** Specifies the engineering transition path to live campus operations: RTSP camera streaming, lens calibration, physical fire code capacity calibration, and privacy-preserving edge inference.
+
+---
+
+## 11. How to Add Your Campus Photographs
+
+The welcome screen includes an automated photo ingestion system:
+1. Place campus photographs (`.jpg`, `.jpeg`, `.png`, or `.webp`) into:
+   ```text
+   assets/campus_photos/
+   ```
+2. The application automatically detects, normalizes, and embeds them into the 3D Infinite Spiral on the Home page, applying a subtle blurred background to the welcome screen.
+3. If no images are provided, the system gracefully defaults to procedural high-tech station blueprint cards without errors.

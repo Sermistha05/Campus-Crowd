@@ -264,7 +264,8 @@ class VisualCrowdEstimator:
                 colormap=colormap,
             )
 
-        integer_count = int(round(est_count))
+        rounded_est = round(est_count, 1)
+        integer_count = int(round(rounded_est))
 
         # Step 4: Illustrative crowd density classification
         crowd_level_info = classify_crowd_level(integer_count, self.config)
@@ -272,7 +273,7 @@ class VisualCrowdEstimator:
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
 
         return VisionPrediction(
-            estimated_count=round(est_count, 1),
+            estimated_count=rounded_est,
             integer_count=integer_count,
             model_name=model_display_name,
             status=status_code,

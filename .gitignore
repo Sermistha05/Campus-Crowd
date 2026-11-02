@@ -41,3 +41,8 @@ external/
 .pytest_cache/
 .coverage
 
+
+# Frontend
+node_modules/
+dist/
+.vite/
