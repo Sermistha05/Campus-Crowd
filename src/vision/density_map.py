@@ -27,6 +27,23 @@ COLORMAP_DICT = {
 }
 
 
+def round_half_up(val: float) -> int:
+    """Round float to nearest integer with explicit round-half-up policy.
+
+    Ensures .5 values round up to the nearest integer (e.g., 12.5 -> 13, 14.5 -> 15),
+    avoiding Python's default banker's rounding (round-half-to-even) where 12.5 -> 12.
+
+    Args:
+        val: Numeric float value.
+
+    Returns:
+        Nearest integer under round-half-up convention.
+    """
+    if val >= 0:
+        return int(np.floor(val + 0.5))
+    return int(np.ceil(val - 0.5))
+
+
 def density_map_to_count(density_map: np.ndarray) -> float:
     """Calculate the estimated crowd count by summing pixel values across the density map.
 

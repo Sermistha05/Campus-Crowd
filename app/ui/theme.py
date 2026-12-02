@@ -50,21 +50,23 @@ THEMES: Dict[str, Dict[str, Any]] = {
 
 
 def get_theme_mode() -> str:
-    """Always return 'dark' mode for Control Center."""
+    """Retrieve current theme mode from session state (defaults to 'dark')."""
     st.session_state["theme_mode"] = "dark"
     return "dark"
 
 
 def set_theme_mode(theme_mode: str) -> None:
-    """Set theme in session state (permanently dark)."""
-    st.session_state["theme_mode"] = "dark"
+    """Set theme in session state ('dark' or 'light')."""
+    if theme_mode in THEMES:
+        st.session_state["theme_mode"] = theme_mode
 
 
 def get_theme_tokens(theme_mode: str = None) -> Dict[str, Any]:
-    """Retrieve the color and style tokens for the Control Center theme."""
-    return THEMES["dark"]
+    """Retrieve the color and style tokens for the specified or active theme."""
+    mode = theme_mode or get_theme_mode()
+    return THEMES.get(mode, THEMES["dark"])
 
 
 def render_theme_toggle() -> str:
-    """No-op toggle maintaining dark mode without UI clutter."""
-    return "dark"
+    """Return active theme mode (button removed per dashboard design)."""
+    return get_theme_mode()

@@ -18,6 +18,7 @@ from src.vision.density_map import (
     density_map_to_count,
     generate_synthetic_density_map,
     overlay_density_map,
+    round_half_up,
     unpad_density_map,
 )
 from src.vision.estimator import VisionPrediction, VisualCrowdEstimator
@@ -40,6 +41,7 @@ __all__ = [
     "preprocess_image_for_model",
     "colorize_density_map",
     "overlay_density_map",
+    "round_half_up",
     "density_map_to_count",
     "unpad_density_map",
     "generate_synthetic_density_map",

@@ -130,6 +130,7 @@ def render_infinite_spiral(
         items = [
             {
                 "src": p["data_uri"],
+                "filename": p["filename"],
                 "alt": p["name"],
                 "label": p["name"],
                 "par": p.get("par_badge", f"PAR {idx+1:02d}"),
@@ -141,7 +142,7 @@ def render_infinite_spiral(
         items = []
         has_real_photos = False
 
-    comp(
+    comp_value = comp(
         items=items,
         theme=theme_mode,
         speed=speed,
@@ -157,5 +158,5 @@ def render_infinite_spiral(
         key=key,
     )
 
-    return has_real_photos
+    return comp_value
 

@@ -8,6 +8,21 @@ const smoothstep = (min, max, value) => {
   return x * x * (3 - 2 * x);
 };
 
+const getParBadge = (item, index) => {
+  if (item?.par) return item.par;
+  if (item?.par_badge) return item.par_badge;
+  const label = item?.label || item?.name || '';
+  const match = label.match(/Tunnel\s+([A-Za-z])/i);
+  if (match) {
+    const letter = match[1].toUpperCase();
+    const num = letter.charCodeAt(0) - 65 + 1;
+    if (num >= 1 && num <= 26) {
+      return `PAR ${String(num).padStart(2, '0')}`;
+    }
+  }
+  return `PAR ${String(index + 1).padStart(2, '0')}`;
+};
+
 const InfiniteSpiral = ({
   items = [],
   speed = 0.55,
@@ -30,6 +45,7 @@ const InfiniteSpiral = ({
   grayscale = 0,
   theme = 'dark',
   showControls = true,
+  onItemClick = null,
   className = '',
 }) => {
   const rootRef = useRef(null);
@@ -288,7 +304,13 @@ const InfiniteSpiral = ({
                   cardRefs.current[index] = node;
                 }}
                 className="infinite-spiral__item"
-                style={{ width: cardWidth, height: cardHeight, borderRadius: cardRadius }}
+                style={{ width: cardWidth, height: cardHeight, borderRadius: cardRadius, cursor: 'pointer' }}
+                onClick={(event) => {
+                  if (dragMovedRef.current) return;
+                  if (onItemClick) {
+                    onItemClick(item, index);
+                  }
+                }}
                 href={item.href}
                 target={item.target}
                 rel={item.target === '_blank' ? 'noreferrer' : undefined}
@@ -297,121 +319,50 @@ const InfiniteSpiral = ({
               >
                 <img
                   className="infinite-spiral__image"
-                  src={item.src}
+                  src={item.src || item.fallback}
                   alt={item.alt}
                   loading={index < 8 ? 'eager' : 'lazy'}
                   draggable={false}
+                  onError={(e) => {
+                    if (item.fallback && e.currentTarget.src !== item.fallback) {
+                      e.currentTarget.src = item.fallback;
+                    }
+                  }}
                   style={{
-                    width: cardWidth,
-                    height: cardHeight,
+                    width: '100%',
+                    height: '100%',
                     maxWidth: 'none',
                     maxHeight: 'none',
                     objectFit: imageFit,
                     filter: `grayscale(${Math.min(1, Math.max(0, grayscale))})`,
                   }}
                 />
+                <div className="infinite-spiral__card-sheen" />
+                <div className="infinite-spiral__card-badge">
+                  <span className="infinite-spiral__card-badge-dot" />
+                  <span>{getParBadge(item, index)}</span>
+                </div>
                 {item.label && (
-                  <div className="infinite-spiral__card-overlay">{item.label}</div>
+                  <div className="infinite-spiral__card-overlay">
+                    <div className="infinite-spiral__card-title">
+                      {item.label.includes('(')
+                        ? item.label.split('(')[0].trim()
+                        : item.label.startsWith('Tunnel')
+                        ? item.label.slice(0, 8)
+                        : item.label}
+                    </div>
+                    <div className="infinite-spiral__card-subtitle">
+                      {item.label.includes('(')
+                        ? item.label.split('(')[1].replace(')', '').trim()
+                        : item.label.startsWith('Tunnel')
+                        ? item.label.slice(8).trim()
+                        : 'Station Camera'}
+                    </div>
+                  </div>
                 )}
               </Card>
             );
           })}
-        </div>
-      )}
-
-      {showControls && normalizedItems.length > 0 && (
-        <div className="infinite-spiral__controls">
-          <button
-            type="button"
-            className={`infinite-spiral__btn ${isPaused ? 'infinite-spiral__btn--active' : ''}`}
-            onClick={() => setIsPaused((prev) => !prev)}
-            title={isPaused ? 'Resume rotation' : 'Pause rotation'}
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              {isPaused ? (
-                <polygon points="5 3 19 12 5 21 5 3" fill="currentColor" />
-              ) : (
-                <>
-                  <rect x="6" y="4" width="4" height="16" fill="currentColor" />
-                  <rect x="14" y="4" width="4" height="16" fill="currentColor" />
-                </>
-              )}
-            </svg>
-            <span>{isPaused ? 'Resume' : 'Pause'}</span>
-          </button>
-
-          <button
-            type="button"
-            className="infinite-spiral__btn"
-            onClick={() =>
-              setCurrentDirection((prev) => (prev === 'up' ? 'down' : 'up'))
-            }
-            title="Reverse direction"
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <polyline points={currentDirection === 'up' ? '18 15 12 9 6 15' : '6 9 12 15 18 9'} />
-            </svg>
-            <span>Direction</span>
-          </button>
-
-          <button
-            type="button"
-            className={`infinite-spiral__btn ${currentMode === 'drag' ? 'infinite-spiral__btn--active' : ''}`}
-            onClick={() =>
-              setCurrentMode((prev) => (prev === 'auto' ? 'drag' : 'auto'))
-            }
-            title="Toggle between auto spin and manual drag"
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              {currentMode === 'drag' ? (
-                <path d="M18 11V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v0M14 10V4a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v2M10 10.5V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v8" />
-              ) : (
-                <circle cx="12" cy="12" r="9" />
-              )}
-            </svg>
-            <span>{currentMode === 'drag' ? 'Manual Drag' : 'Auto Orbit'}</span>
-          </button>
-
-          <button
-            type="button"
-            className="infinite-spiral__btn"
-            onClick={() => {
-              const speeds = [0.25, 0.55, 0.95, 1.4];
-              const nextIdx = (speeds.indexOf(currentSpeed) + 1) % speeds.length;
-              setCurrentSpeed(speeds[nextIdx !== -1 ? nextIdx : 1]);
-            }}
-            title="Cycle speed"
-          >
-            <span>Speed</span>
-            <span className="infinite-spiral__speed-label">{currentSpeed}x</span>
-          </button>
         </div>
       )}
     </div>

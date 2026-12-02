@@ -8,6 +8,7 @@ from src.vision.density_map import (
     density_map_to_count,
     generate_synthetic_density_map,
     overlay_density_map,
+    round_half_up,
     unpad_density_map,
 )
 
@@ -95,6 +96,19 @@ class TestVisionDensityMap(unittest.TestCase):
         self.assertEqual(synthetic_dmap.shape, (30, 40))
         computed_count = density_map_to_count(synthetic_dmap)
         self.assertAlmostEqual(computed_count, target, places=3)
+
+    def test_round_half_up(self):
+        """Verify explicit round-half-up integer conversion policy.
+        
+        Ensures 12.5 -> 13, 14.5 -> 15 (unlike Python banker's rounding round(12.5) -> 12).
+        """
+        self.assertEqual(round_half_up(12.5), 13)
+        self.assertEqual(round_half_up(14.5), 15)
+        self.assertEqual(round_half_up(12.4), 12)
+        self.assertEqual(round_half_up(12.6), 13)
+        self.assertEqual(round_half_up(0.5), 1)
+        self.assertEqual(round_half_up(0.0), 0)
+        self.assertEqual(round_half_up(11.5), 12)
 
     def test_generate_synthetic_density_map_zero_count(self):
         """Verify generating density map for 0 people returns all zeros."""

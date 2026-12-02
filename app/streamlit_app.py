@@ -56,6 +56,14 @@ from app.ui.welcome import (
     get_home_blurred_background,
     render_welcome_spiral,
 )
+from app.ui.photo_detail import render_photo_detail_view
+from src.pipeline.hotspots import (
+    detect_observed_hotspots,
+    detect_forecast_hotspots,
+    detect_campus_observation_hotspots,
+)
+from src.pipeline.alerts import generate_threshold_alerts
+from src.models.improved_model import load_benchmark_results
 
 # -----------------------------------------------------------------------------
 # Page Configuration & Styling (No emojis)
@@ -192,12 +200,7 @@ selected_pred = next(
     p for p in all_predictions if p["camera"] == selected_camera
 )
 
-st.sidebar.markdown("---")
-st.sidebar.subheader("Dataset Information")
-st.sidebar.text(f"Source: {selected_pred['data_source']}")
-st.sidebar.text(f"Observations: {len(df):,} rows")
-st.sidebar.text("Sampling: 1 frame/sec (1 fps)")
-st.sidebar.text("Locations: 6 tunnels (PAR 1-6)")
+
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("Illustrative Thresholds")
@@ -208,9 +211,23 @@ for k, spec in thresh_dict.items():
         f"<span style='display: inline-block; width: 10px; height: 10px; border-radius: 50%; background-color: {spec.get('color')}; vertical-align: middle; margin-left: 4px;'></span>",
         unsafe_allow_html=True,
     )
-st.sidebar.caption(
-    "Configured via `configs/config.yaml`. Provisional heuristics for demonstration only."
-)
+
+# -----------------------------------------------------------------------------
+# In-Dashboard Threshold Alerts (Prominent visible warnings for HIGH/CRITICAL)
+# -----------------------------------------------------------------------------
+active_alerts = generate_threshold_alerts(all_predictions, config=config)
+if active_alerts:
+    for alert in active_alerts:
+        if alert.severity == "CRITICAL":
+            st.error(
+                f"**CRITICAL ALERT — {alert.location_name}** ({alert.alert_type}): "
+                f"{alert.message} | **Action:** {alert.recommendation}"
+            )
+        else:
+            st.warning(
+                f"**CONGESTION WARNING — {alert.location_name}** ({alert.alert_type}): "
+                f"{alert.message} | **Action:** {alert.recommendation}"
+            )
 
 # -----------------------------------------------------------------------------
 # Routing: Page Views
@@ -218,13 +235,31 @@ st.sidebar.caption(
 
 if active_page == PAGE_HOME:
     # -------------------------------------------------------------------------
-    # Welcome Screen: Infinite Spiral React Component & Mission Control
+    # Welcome Screen: Infinite Spiral React Component & Photo Detail Workflow
     # -------------------------------------------------------------------------
-    render_welcome_spiral(
-        photos=campus_photos,
-        theme_mode=theme_mode,
-        quick_kpis=quick_kpis,
-    )
+    selected_photo_id = st.session_state.get("selected_photo_id")
+    if selected_photo_id:
+        render_photo_detail_view(
+            selected_photo_id=selected_photo_id,
+            campus_photos=campus_photos,
+            theme_mode=theme_mode,
+            config=config,
+        )
+    else:
+        clicked_tile = render_welcome_spiral(
+            photos=campus_photos,
+            theme_mode=theme_mode,
+            quick_kpis=quick_kpis,
+        )
+        if (
+            clicked_tile
+            and isinstance(clicked_tile, dict)
+            and clicked_tile.get("action") == "select_photo"
+        ):
+            target_id = clicked_tile.get("photo_id") or clicked_tile.get("location_name")
+            if target_id:
+                st.session_state["selected_photo_id"] = target_id
+                st.rerun()
 
 elif active_page == PAGE_FLOW:
     # -------------------------------------------------------------------------
@@ -247,7 +282,7 @@ elif active_page == PAGE_FLOW:
         "Current crowd count observations and one-step-ahead persistence forecasts across all monitored stations."
     )
 
-    tab_overview, tab_nodes, tab_chart = st.tabs(["Location Summary Table", "Station Nodes Visual Feeds", "Cross-Location Comparison Chart"])
+    tab_overview, tab_chart = st.tabs(["Location Summary Table", "Cross-Location Comparison Chart"])
 
     with tab_overview:
         display_df = predictions_df[
@@ -297,35 +332,6 @@ elif active_page == PAGE_FLOW:
             hide_index=True,
             **full_width_kw(),
         )
-
-    with tab_nodes:
-        st.write("**Active Station Nodes — Optical Feeds & Telemetry**")
-        node_cols = st.columns(3)
-        for idx, p_item in enumerate(campus_photos):
-            with node_cols[idx % 3]:
-                st.image(
-                    p_item["path"],
-                    caption=f"{p_item['name']} — {p_item.get('par_badge', f'PAR {idx+1:02d}')}",
-                    **full_width_kw(),
-                )
-                matching_row = next((row for _, row in predictions_df.iterrows() if row["camera"] in p_item["name"]), None)
-                if matching_row is not None:
-                    par_label = f"{matching_row['camera']} (PAR {matching_row['par_id']:02d})"
-                    count_text = f"Latest Count: <strong>{matching_row['latest_count']}</strong> &bull; Forecast: <strong>{matching_row['predicted_count']}</strong>"
-                    status_text = f"<span style='color:{matching_row['crowd_level_color']}; font-weight:700;'>● {matching_row.get('congestion_level', 'LOW')} ({matching_row['crowd_level']})</span>"
-                else:
-                    par_label = f"Tunnel G - Robo Park (PAR 07)"
-                    count_text = "Optical Feed Node &bull; Ready for Visual Inference"
-                    status_text = "<span style='color:#38bdf8; font-weight:700;'>● OPTICAL TELEMETRY NODE</span>"
-
-                st.markdown(
-                    f"<div class='glass-card' style='padding: 8px 12px; margin-bottom: 14px;'>"
-                    f"<div style='font-weight: 700; color: #38bdf8;'>{par_label}</div>"
-                    f"<div style='font-size: 0.85rem; color: #cbd5e1;'>{count_text}</div>"
-                    f"<div style='margin-top: 4px;'>{status_text}</div>"
-                    f"</div>",
-                    unsafe_allow_html=True,
-                )
 
     with tab_chart:
         st.write("**Comparison of Recorded Crowd Counts Across Locations**")
@@ -437,39 +443,27 @@ elif active_page == PAGE_FLOW:
             help="Persistence baseline evaluated on 15% test split (MAE: 0.771). Multi-step projections are baseline assumptions only.",
         )
 
-    # Location Status & Optical Node Feed
-    dd_col_info, dd_col_photo = st.columns([1.5, 1])
-    with dd_col_info:
-        render_html(
-            f"""
-            <div class="glass-card" style="margin-top: 15px; margin-bottom: 15px; height: calc(100% - 30px); display: flex; flex-direction: column; justify-content: space-between;">
+    # Location Status
+    render_html(
+        f"""
+        <div class="glass-card" style="margin-top: 15px; margin-bottom: 15px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
                 <div>
-                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-                        <div>
-                            <span style="font-weight: 700; font-size: 1.05rem;">Location Forecast Congestion:</span>
-                            <span class="badge-pill" style="background-color: {color_box}; margin-left: 8px; font-size: 0.9rem; padding: 5px 14px;">
-                                {sel_level} ({sel_label})
-                            </span>
-                        </div>
-                    </div>
-                    <div style="display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; margin-top: 14px;">
-                        <div><strong>Forecasted Count:</strong> {selected_pred['predicted_count']} people</div>
-                        <div><strong>Forecast Horizon:</strong> {selected_pred.get('forecast_horizon', '1-step ahead (t+1, 1s)')}</div>
-                        <div><strong>Active Rule:</strong> <code>{selected_pred.get('threshold_rules', '')} people</code></div>
-                        <div><strong>Method:</strong> {selected_pred['method']}</div>
-                    </div>
+                    <span style="font-weight: 700; font-size: 1.05rem;">Location Forecast Congestion:</span>
+                    <span class="badge-pill" style="background-color: {color_box}; margin-left: 8px; font-size: 0.9rem; padding: 5px 14px;">
+                        {sel_level} ({sel_label})
+                    </span>
                 </div>
             </div>
-            """
-        )
-    with dd_col_photo:
-        matching_photo = next((p for p in campus_photos if selected_camera in p["name"]), None)
-        if matching_photo:
-            st.image(
-                matching_photo["path"],
-                caption=f"Node Optical Feed — {selected_camera} ({matching_photo['name'].replace(selected_camera, '').strip()})",
-                **full_width_kw(),
-            )
+            <div style="display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; margin-top: 14px;">
+                <div><strong>Forecasted Count:</strong> {selected_pred['predicted_count']} people</div>
+                <div><strong>Forecast Horizon:</strong> {selected_pred.get('forecast_horizon', '1-step ahead (t+1, 1s)')}</div>
+                <div><strong>Active Rule:</strong> <code>{selected_pred.get('threshold_rules', '')} people</code></div>
+                <div><strong>Method:</strong> {selected_pred['method']}</div>
+            </div>
+        </div>
+        """
+    )
 
     st.write(f"**Historical Crowd Count Flow — {selected_camera}**")
 
@@ -539,6 +533,51 @@ elif active_page == PAGE_FLOW:
         st.altair_chart(trend_chart, use_container_width=True)
         st.caption("Point marker indicates the latest observation and one-step projection.")
 
+    # -------------------------------------------------------------------------
+    # Section 3: Hotspot Identification & Congestion Diagnostics (Flow Page Only)
+    # -------------------------------------------------------------------------
+    with st.container(key="page_flow_hotspots_only"):
+        st.markdown("---")
+        render_html(
+            """
+            <div style="margin-top: 15px; margin-bottom: 12px;">
+                <div class="tactical-tag" style="margin-bottom: 4px;">
+                    <span class="pulse-dot"></span> CAPACITY MONITORING & BOTTLENECK DIAGNOSTICS
+                </div>
+                <h3 style="margin: 0; font-size: 1.35rem; font-weight: 700;">Hotspot Identification (Observed vs. Forecast)</h3>
+                <div style="font-size: 0.88rem; color: #94a3b8; margin-top: 2px;">
+                    Transparent threshold-based identification categorizing active bottlenecks and imminent forecast surges.
+                </div>
+            </div>
+            """
+        )
+
+        obs_hotspots = detect_observed_hotspots(all_predictions, config=config)
+        fore_hotspots = detect_forecast_hotspots(all_predictions, config=config)
+
+        hot_col1, hot_col2 = st.columns(2, gap="medium")
+        with hot_col1:
+            st.markdown("#### 1. Observed Congestion Hotspots")
+            if obs_hotspots:
+                for h in obs_hotspots:
+                    st.warning(
+                        f"**{h.location_name}** | Observed: **{h.count} people** ({h.crowd_level})\n\n"
+                        f"{h.description}"
+                    )
+            else:
+                st.success("No critical or high congestion bottlenecks observed in latest telemetry.")
+
+        with hot_col2:
+            st.markdown("#### 2. Forecast Congestion Hotspots (t+1)")
+            if fore_hotspots:
+                for h in fore_hotspots:
+                    st.error(
+                        f"**{h.location_name}** | Projected: **{h.count} people** ({h.crowd_level})\n\n"
+                        f"{h.description}"
+                    )
+            else:
+                st.info("No imminent forecast surges detected for the next step.")
+
 elif active_page == PAGE_MAP:
     # -------------------------------------------------------------------------
     # Page: Spatial Campus Map Visualization (Section 3)
@@ -552,6 +591,12 @@ elif active_page == PAGE_MAP:
     )
     st.title("Spatial Campus Map Visualization")
     st.caption("Geographic 3D PyDeck distribution across campus monitoring stations.")
+
+    st.info(
+        "**Dataset Source: Campus Crowd Benchmark (Stadium 2023 / IEEE Big Data 2024)**  \n"
+        "This map displays the 6 continuous time-series monitoring stations (**Tunnels A through F**) "
+        "from the original research benchmark dataset at 1 FPS. Demonstrative GIS coordinates are rendered over the campus layout."
+    )
 
     map_df = get_campus_map_data(df, config=config, horizon_steps=1)
     map_cfg = get_campus_map_config(config)
@@ -742,7 +787,7 @@ elif active_page == PAGE_MAP:
         ].rename(
             columns={
                 "location_name": "Location",
-                "site_name": "Campus Demo Site",
+                "site_name": "Research Study Station",
                 "latest_count": "Latest Count",
                 "predicted_count": "Forecast (t+1)",
                 "congestion_level": "Congestion Level",
@@ -753,21 +798,32 @@ elif active_page == PAGE_MAP:
 
         st.dataframe(map_table_display, hide_index=True, **full_width_kw())
 
-    # Station Node Visual Feed
+    # Selected Station Ground Coordinates & Telemetry
     st.markdown("---")
-    st.subheader(f"Station Node Optical Feed & Ground Coordinates — {selected_camera}")
-    map_photo_col1, map_photo_col2 = st.columns([1, 1.5])
-    with map_photo_col1:
-        p_match = next((p for p in campus_photos if selected_camera in p["name"]), None)
-        if p_match:
-            st.image(p_match["path"], caption=f"{p_match['name']}", **full_width_kw())
-    with map_photo_col2:
-        st.markdown(f"#### {selected_pred.get('site_name', selected_camera)} ({selected_camera})")
-        st.write(f"**Physical Node:** Tunnel {selected_pred['par_id']} / 1 FPS Optical Stream")
-        st.write(f"**Ground Coordinates:** ({selected_pred.get('latitude', 37.87):.4f}, {selected_pred.get('longitude', -122.25):.4f})")
-        st.write(f"**Latest Recorded Count:** {selected_pred['latest_count']} pedestrians")
-        st.write(f"**One-Step Persistence Forecast (t+1):** {selected_pred['predicted_count']} pedestrians")
-        st.write(f"**Congestion Classification:** <span style='color:{selected_pred['crowd_level_color']}; font-weight:700;'>● {selected_pred.get('congestion_level', 'LOW')} ({selected_pred['crowd_level']})</span>", unsafe_allow_html=True)
+    st.subheader(f"Selected Monitoring Station Telemetry — {selected_camera}")
+    render_html(
+        f"""
+        <div class="glass-card" style="margin-top: 10px; margin-bottom: 15px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                <div>
+                    <span style="font-weight: 700; font-size: 1.1rem; color: #38bdf8;">{selected_pred.get('site_name', selected_camera)}</span>
+                    <span class="badge-pill" style="background-color: {selected_pred['crowd_level_color']}; margin-left: 8px; font-size: 0.85rem; padding: 4px 12px;">
+                        {selected_pred.get('congestion_level', 'LOW')} ({selected_pred['crowd_level']})
+                    </span>
+                </div>
+                <div style="font-size: 0.85rem; color: #94a3b8;">
+                    Physical Node: <strong>Tunnel {selected_pred['par_id']}</strong> &bull; 1 FPS Research Stream
+                </div>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 14px; font-size: 0.9rem;">
+                <div><strong>Ground Coordinates:</strong> ({selected_pred.get('latitude', 37.87):.4f}, {selected_pred.get('longitude', -122.25):.4f})</div>
+                <div><strong>Latest Recorded:</strong> {selected_pred['latest_count']} pedestrians</div>
+                <div><strong>One-Step Forecast (t+1):</strong> {selected_pred['predicted_count']} pedestrians</div>
+                <div><strong>Threshold Rule:</strong> <code>{selected_pred.get('threshold_rules', '')} people</code></div>
+            </div>
+        </div>
+        """
+    )
 
 elif active_page == PAGE_VISION:
     # -------------------------------------------------------------------------
@@ -843,7 +899,7 @@ elif active_page == PAGE_VISION:
     @st.cache_resource(show_spinner=False)
     def get_cached_estimator():
         from src.vision.estimator import VisualCrowdEstimator
-        return VisualCrowdEstimator(use_mock_if_missing=True)
+        return VisualCrowdEstimator(use_mock_if_missing=True, enable_hybrid_detection=True)
 
     if image_to_process is not None:
         try:
@@ -963,52 +1019,246 @@ elif active_page == PAGE_VISION:
 
 elif active_page == PAGE_EVAL:
     # -------------------------------------------------------------------------
-    # Page: Model Evaluation & Benchmark Results (Section 4)
+    # Page: Model Evaluation & Benchmark Results
     # -------------------------------------------------------------------------
     render_html(
         """
         <div class="tactical-tag" style="margin-bottom: 6px;">
-            <span class="pulse-dot"></span> EMPIRICAL VALIDATION
+            <span class="pulse-dot"></span> REPRODUCIBLE MODEL BENCHMARKING
         </div>
         """
     )
-    st.title("Model Evaluation & Benchmark Results")
+    st.title("Model Evaluation: Before vs. After Benchmark")
     st.caption(
-        "Empirical test results comparing candidate forecasting models across chronological test splits (15% test set)."
+        "Empirical evaluation comparing baseline models against improved machine learning pipelines on chronological test splits and independent validation scenes."
     )
 
-    results_path = ROOT / "reports" / "results" / "improved_model_comparison.csv"
-    if results_path.exists():
-        eval_df = pd.read_csv(results_path)
+    try:
+        benchmark_df = load_benchmark_results()
+        station_df = benchmark_df[benchmark_df["PAR_id"] != "OVERALL"].copy()
+        overall_row = benchmark_df[benchmark_df["PAR_id"] == "OVERALL"].iloc[0]
 
-        summary_eval = (
-            eval_df.groupby("model")[["MAE", "RMSE"]]
-            .mean()
-            .sort_values("MAE")
-            .reset_index()
+        st.subheader("1. Crowd Flow Forecasting Benchmark (Chronological Test Splits)")
+
+        # Top Metric Cards: Before vs After
+        e_m1, e_m2, e_m3, e_m4 = st.columns(4)
+        with e_m1:
+            st.metric(
+                label="Baseline Model (Untuned RF)",
+                value=f"{overall_row['untuned_rf_mae']:.3f} MAE",
+                delta=f"RMSE: {overall_row['untuned_rf_rmse']:.3f}",
+                delta_color="off",
+                help="Mean Absolute Error across all 6 stations for default unregularized Random Forest.",
+            )
+        with e_m2:
+            st.metric(
+                label="Improved Model (Tuned RF)",
+                value=f"{overall_row['tuned_rf_mae']:.3f} MAE",
+                delta=f"-{overall_row['rf_mae_reduction_pct']:.1f}% error",
+                delta_color="normal",
+                help="Hyperparameters tuned strictly on 15% validation split without test set contamination.",
+            )
+        with e_m3:
+            st.metric(
+                label="Absolute Error Reduction",
+                value=f"-{overall_row['rf_mae_reduction_abs']:.3f} people",
+                delta=f"RMSE Reduction: -{overall_row['rf_rmse_reduction_abs']:.3f}",
+                delta_color="normal",
+                help="Absolute difference in people count between Untuned and Tuned Random Forest.",
+            )
+        with e_m4:
+            st.metric(
+                label="Operational Baseline (Persistence)",
+                value=f"{overall_row['persistence_mae']:.3f} MAE",
+                delta=f"RMSE: {overall_row['persistence_rmse']:.3f}",
+                delta_color="off",
+                help="One-step persistence y_hat_{t+1} = y_t. Retained as default production forecast.",
+            )
+
+        # Visual Comparison Bar Chart
+        st.write(" ")
+        chart_records = []
+        for _, r in station_df.iterrows():
+            chart_records.append({"Camera": r["camera"], "Model": "1. Untuned RF (Baseline)", "MAE": r["untuned_rf_mae"]})
+            chart_records.append({"Camera": r["camera"], "Model": "2. Tuned RF (Improved)", "MAE": r["tuned_rf_mae"]})
+            chart_records.append({"Camera": r["camera"], "Model": "3. Persistence (Operational)", "MAE": r["persistence_mae"]})
+
+        comp_chart_df = pd.DataFrame(chart_records)
+        eval_bar_chart = (
+            alt.Chart(comp_chart_df)
+            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+            .encode(
+                x=alt.X("Camera:N", title="Monitored Station", axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("MAE:Q", title="Mean Absolute Error (people)"),
+                color=alt.Color(
+                    "Model:N",
+                    scale=alt.Scale(
+                        domain=["1. Untuned RF (Baseline)", "2. Tuned RF (Improved)", "3. Persistence (Operational)"],
+                        range=["#ef4444", "#38bdf8", "#22c55e"],
+                    ),
+                ),
+                xOffset="Model:N",
+                tooltip=[alt.Tooltip("Camera:N"), alt.Tooltip("Model:N"), alt.Tooltip("MAE:Q", format=".3f")],
+            )
+            .properties(height=300)
         )
+        st.altair_chart(eval_bar_chart, use_container_width=True)
 
-        st.subheader("Overall Test Performance (Averaged Across 6 Tunnels)")
-        summary_eval.rename(
+        # Detailed Station Table
+        display_cols = [
+            "camera",
+            "test_observations",
+            "untuned_rf_mae",
+            "tuned_rf_mae",
+            "rf_mae_reduction_abs",
+            "rf_mae_reduction_pct",
+            "untuned_rf_rmse",
+            "tuned_rf_rmse",
+            "persistence_mae",
+            "persistence_rmse",
+        ]
+        table_view = benchmark_df[display_cols].rename(
             columns={
-                "model": "Forecasting Model",
-                "MAE": "Mean Absolute Error (MAE)",
-                "RMSE": "Root Mean Squared Error (RMSE)",
-            },
-            inplace=True,
+                "camera": "Monitoring Station",
+                "test_observations": "Test Samples (N)",
+                "untuned_rf_mae": "Untuned RF MAE",
+                "tuned_rf_mae": "Tuned RF MAE",
+                "rf_mae_reduction_abs": "MAE Reduction (abs)",
+                "rf_mae_reduction_pct": "MAE Reduction (%)",
+                "untuned_rf_rmse": "Untuned RF RMSE",
+                "tuned_rf_rmse": "Tuned RF RMSE",
+                "persistence_mae": "Persistence MAE",
+                "persistence_rmse": "Persistence RMSE",
+            }
         )
+        st.dataframe(table_view, hide_index=True, **full_width_kw())
+
+        render_html(
+            """
+            <div class="glass-card" style="margin-top: 10px; margin-bottom: 25px; padding: 14px 18px; border-left: 4px solid #38bdf8;">
+                <div style="font-size: 0.88rem; font-weight: 700; color: #38bdf8; text-transform: uppercase; margin-bottom: 4px;">
+                    Forecasting Findings: Hyperparameter Regularization
+                </div>
+                <div style="font-size: 0.85rem; color: #94a3b8; line-height: 1.5;">
+                    Tuning Random Forest hyperparameters on the chronological validation set reduced prediction error by <strong>23.89% overall MAE</strong> (and 67.81% on Tunnel F). However, the simple <strong>Persistence baseline</strong> achieves 1.334 MAE due to strong 1 fps temporal autocorrelation and remains the operational production default.
+                </div>
+            </div>
+            """
+        )
+
+    except Exception as eval_err:
+        st.error(f"Error loading forecasting benchmark: {eval_err}")
+
+    # =========================================================================
+    # Section B: Computer Vision Crowd Counting Benchmark (CSRNet)
+    # =========================================================================
+    st.markdown("---")
+    st.subheader("2. Computer Vision Crowd Counting Benchmark (CSRNet: Baseline vs. Candidate)")
+    st.caption(
+        "Empirical evaluation comparing raw continuous density map integration against candidate noise-thresholding (tau = 0.002) across an independent held-out validation set of verified crowd scenes."
+    )
+
+    vision_res_path = ROOT / "reports" / "results" / "threshold_validation_results.csv"
+    vision_sum_path = ROOT / "reports" / "results" / "threshold_validation_summary.csv"
+
+    if vision_res_path.is_file() and vision_sum_path.is_file():
+        vis_sum = pd.read_csv(vision_sum_path).iloc[0]
+        vis_res = pd.read_csv(vision_res_path)
+
+        v_m1, v_m2, v_m3, v_m4 = st.columns(4)
+        with v_m1:
+            st.metric(
+                label="Baseline Model (Raw CSRNet)",
+                value=f"{vis_sum['overall_raw_mae']:.3f} MAE",
+                delta=f"RMSE: {vis_sum['overall_raw_rmse']:.3f}",
+                delta_color="off",
+                help="Unthresholded continuous density map integral across independent validation images.",
+            )
+        with v_m2:
+            st.metric(
+                label="Candidate Model (Threshold tau=0.002)",
+                value=f"{vis_sum['overall_thresholded_mae']:.3f} MAE",
+                delta=f"+{((vis_sum['overall_thresholded_mae'] - vis_sum['overall_raw_mae']) / vis_sum['overall_raw_mae'] * 100):.1f}% error",
+                delta_color="inverse",
+                help="Density values below 0.002 set to zero before spatial integration.",
+            )
+        with v_m3:
+            st.metric(
+                label="MAE Difference (Candidate - Baseline)",
+                value=f"+{vis_sum['overall_mae_delta']:.3f} people",
+                delta="Worsened overall MAE",
+                delta_color="inverse",
+                help="Overall absolute error increased due to clipping real head density in dense scenes.",
+            )
+        with v_m4:
+            st.metric(
+                label="Operational Model Selection",
+                value="Raw CSRNet (Default)",
+                delta="Kept Default Baseline",
+                delta_color="off",
+                help="Raw CSRNet is preserved as production default because candidate thresholding increased overall error.",
+            )
+
+        # Visual Comparison Bar Chart
+        st.write(" ")
+        chart_rows = []
+        for _, r in vis_res.iterrows():
+            short_name = Path(r["image_path"]).name
+            chart_rows.append({"Image": short_name, "Model": "1. Ground Truth", "Count": float(r["actual_count"])})
+            chart_rows.append({"Image": short_name, "Model": "2. Raw CSRNet (Baseline)", "Count": float(r["raw_pred"])})
+            chart_rows.append({"Image": short_name, "Model": "3. Thresholded (tau=0.002)", "Count": float(r["thresholded_pred"])})
+
+        vis_chart_df = pd.DataFrame(chart_rows)
+        vis_bar_chart = (
+            alt.Chart(vis_chart_df)
+            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+            .encode(
+                x=alt.X("Image:N", title="Validation Image", axis=alt.Axis(labelAngle=-15)),
+                y=alt.Y("Count:Q", title="Pedestrian Count"),
+                color=alt.Color(
+                    "Model:N",
+                    scale=alt.Scale(
+                        domain=["1. Ground Truth", "2. Raw CSRNet (Baseline)", "3. Thresholded (tau=0.002)"],
+                        range=["#38bdf8", "#22c55e", "#ef4444"],
+                    ),
+                ),
+                xOffset="Model:N",
+                tooltip=[alt.Tooltip("Image:N"), alt.Tooltip("Model:N"), alt.Tooltip("Count:Q", format=".2f")],
+            )
+            .properties(height=300)
+        )
+        st.altair_chart(vis_bar_chart, use_container_width=True)
+
+        # Per-Image Comparison Table
+        table_display = vis_res.copy()
+        table_display["Image File"] = table_display["image_path"].apply(lambda p: Path(p).name)
+        table_display["Scene"] = table_display["scene_type"].str.capitalize()
+        table_display["Ground Truth"] = table_display["actual_count"].apply(lambda v: f"{v:.1f}")
+        table_display["Raw Pred"] = table_display["raw_pred"].apply(lambda v: f"{v:.2f}")
+        table_display["Candidate Pred"] = table_display["thresholded_pred"].apply(lambda v: f"{v:.2f}")
+        table_display["Raw Abs Error"] = table_display["raw_abs_error"].apply(lambda v: f"{v:.3f}")
+        table_display["Candidate Abs Error"] = table_display["thresholded_abs_error"].apply(lambda v: f"{v:.3f}")
+        table_display["Error Delta"] = table_display["error_delta"].apply(lambda v: f"{v:+.3f}")
+        table_display["Threshold Effect"] = table_display["threshold_helped"].apply(lambda h: "Helped" if h else "Worsened")
+
         st.dataframe(
-            summary_eval.style.format(
-                {"Mean Absolute Error (MAE)": "{:.3f}", "Root Mean Squared Error (RMSE)": "{:.3f}"}
-            ),
+            table_display[[
+                "Image File", "Scene", "Ground Truth", "Raw Pred", "Candidate Pred",
+                "Raw Abs Error", "Candidate Abs Error", "Error Delta", "Threshold Effect",
+            ]],
             hide_index=True,
             **full_width_kw(),
         )
 
-        st.caption(
-            "Evaluation protocol: 70% Train, 15% Validation, 15% Test chronologically preserved."
-        )
-    else:
-        st.info(
-            "Model evaluation results not found. Run `python src/models/evaluate_forecast.py` to generate benchmark tables."
+        render_html(
+            """
+            <div class="glass-card" style="margin-top: 10px; padding: 14px 18px; border-left: 4px solid #f59e0b;">
+                <div style="font-size: 0.88rem; font-weight: 700; color: #f59e0b; text-transform: uppercase; margin-bottom: 4px;">
+                    Vision Findings: Why Raw CSRNet Is Preserved as Production Default
+                </div>
+                <div style="font-size: 0.85rem; color: #94a3b8; line-height: 1.5;">
+                    Suppressing density values below tau = 0.002 reduces background noise in empty corridors, but clips real head density in denser gatherings (e.g. <code>images.jpg</code> count dropped from 15.56 to 13.75 on 16 ground truth). Overall MAE worsened from <strong>2.619 to 2.951 (+12.7%)</strong>. Raw CSRNet is therefore maintained as default.
+                </div>
+            </div>
+            """
         )

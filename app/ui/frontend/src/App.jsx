@@ -34,42 +34,49 @@ const notifyStreamlit = (type, payload = {}) => {
 const DEFAULT_DEMO_ITEMS = [
   {
     src: photoA,
+    filename: 'Tunnel_A_Academic_Corridor.jpg',
     alt: 'Tunnel A - Academic Corridor',
     label: 'Tunnel A (Academic Corridor)',
     par: 'PAR 01',
   },
   {
     src: photoB,
+    filename: 'Tunnel_B_Student_Plaza.jpg',
     alt: 'Tunnel B - Student Plaza',
     label: 'Tunnel B (Student Plaza)',
     par: 'PAR 02',
   },
   {
     src: photoC,
+    filename: 'Tunnel_C_Transit_Boulevard.jpg',
     alt: 'Tunnel C - Transit Boulevard',
     label: 'Tunnel C (Transit Boulevard)',
     par: 'PAR 03',
   },
   {
     src: photoD,
+    filename: 'Tunnel_D_Campus_Grounds.jpeg',
     alt: 'Tunnel D - Campus Grounds',
     label: 'Tunnel D (Campus Grounds)',
     par: 'PAR 04',
   },
   {
     src: photoE,
+    filename: 'Tunnel_E_Innovation_Hall.jpg',
     alt: 'Tunnel E - Innovation Hall',
     label: 'Tunnel E (Innovation Hall)',
     par: 'PAR 05',
   },
   {
     src: photoF,
+    filename: 'Tunnel_F_Central_Walkway.jpg',
     alt: 'Tunnel F - Central Walkway',
     label: 'Tunnel F (Central Walkway)',
     par: 'PAR 06',
   },
   {
     src: photoG,
+    filename: 'Tunnel_G_Robo_Park.jpg',
     alt: 'Tunnel G - Robo Park',
     label: 'Tunnel G (Robo Park)',
     par: 'PAR 07',
@@ -226,7 +233,27 @@ export default function App() {
     componentArgs.items[0]?.src &&
     !componentArgs.items[0]?.src?.includes('image/svg+xml');
 
-  const itemsToRender = hasRealIncoming ? componentArgs.items : DEFAULT_DEMO_ITEMS;
+  const baseItems = hasRealIncoming ? componentArgs.items : DEFAULT_DEMO_ITEMS;
+  const itemsToRender = baseItems.map((item, idx) => ({
+    ...item,
+    fallback: DEFAULT_DEMO_ITEMS[idx % DEFAULT_DEMO_ITEMS.length]?.src,
+  }));
+
+  const handleItemClick = (item, index) => {
+    const locName = item.label
+      ? (item.label.includes('(') ? item.label.split('(')[0].trim() : item.label)
+      : `Tunnel ${String.fromCharCode(65 + (index % 7))}`;
+    notifyStreamlit('streamlit:setComponentValue', {
+      value: {
+        action: 'select_photo',
+        photo_id: item.filename || item.id || `Tunnel_${String.fromCharCode(65 + (index % 7))}`,
+        location_name: locName,
+        label: item.label || locName,
+        par: item.par,
+        index: index,
+      },
+    });
+  };
 
   return (
     <div
@@ -255,8 +282,9 @@ export default function App() {
         edgeBlur={componentArgs.edgeBlur ?? 5}
         edgeFade={componentArgs.edgeFade ?? 0.28}
         pauseOnHover={componentArgs.pauseOnHover ?? true}
-        theme="dark"
+        theme={componentArgs.theme || 'dark'}
         showControls={false}
+        onItemClick={handleItemClick}
       />
     </div>
   );

@@ -45,6 +45,7 @@ const InfiniteSpiral = ({
   grayscale = 0,
   theme = 'dark',
   showControls = true,
+  onItemClick = null,
   className = '',
 }) => {
   const rootRef = useRef(null);
@@ -303,7 +304,13 @@ const InfiniteSpiral = ({
                   cardRefs.current[index] = node;
                 }}
                 className="infinite-spiral__item"
-                style={{ width: cardWidth, height: cardHeight, borderRadius: cardRadius }}
+                style={{ width: cardWidth, height: cardHeight, borderRadius: cardRadius, cursor: 'pointer' }}
+                onClick={(event) => {
+                  if (dragMovedRef.current) return;
+                  if (onItemClick) {
+                    onItemClick(item, index);
+                  }
+                }}
                 href={item.href}
                 target={item.target}
                 rel={item.target === '_blank' ? 'noreferrer' : undefined}

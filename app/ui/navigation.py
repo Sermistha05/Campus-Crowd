@@ -98,6 +98,7 @@ def render_navigation() -> str:
         menu_comp = get_menu_component()
         selected_page = current_page
 
+        page_changed = False
         if menu_comp is not None:
             try:
                 selected_val = menu_comp(
@@ -110,9 +111,15 @@ def render_navigation() -> str:
                 if selected_val and selected_val in ALL_PAGES and selected_val != current_page:
                     st.session_state["nav_page"] = selected_val
                     selected_page = selected_val
+                    page_changed = True
             except Exception:
                 selected_page = _render_fallback_navigation(current_page)
+                page_changed = selected_page != current_page
         else:
             selected_page = _render_fallback_navigation(current_page)
+            page_changed = selected_page != current_page
+
+    if page_changed:
+        st.rerun()
 
     return selected_page

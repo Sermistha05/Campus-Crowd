@@ -5,6 +5,7 @@ import unittest
 
 import numpy as np
 
+from src.vision.density_map import round_half_up
 from src.vision.estimator import VisionPrediction, VisualCrowdEstimator
 from src.vision.inference import estimate_crowd_from_image
 from src.vision.models import get_csrnet_specs, is_torch_available
@@ -24,7 +25,7 @@ class TestVisionInference(unittest.TestCase):
         self.assertIsInstance(pred.estimated_count, float)
         self.assertGreaterEqual(pred.estimated_count, 0.0)
         self.assertIsInstance(pred.integer_count, int)
-        self.assertEqual(pred.integer_count, int(round(pred.estimated_count)))
+        self.assertEqual(pred.integer_count, round_half_up(pred.estimated_count))
         self.assertIsInstance(pred.model_name, str)
         self.assertIn("CSRNet", pred.model_name)
         self.assertIsInstance(pred.status, str)

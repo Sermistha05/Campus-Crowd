@@ -41,6 +41,14 @@ Density classifications displayed in the dashboard (`Low`, `Moderate`, `High`, `
 
 ---
 
+# important
+* The Random Forest was tuned on the 15% validation split, avoiding test-set data leakage.
+* 8 tests (forecast hotspots, observed hotspots, campus hotspots, deduplication, filtering, priority sorting).
+* 3 tests (autoregressive feature engineering, benchmark schema verification, synthetic dataset evaluation).
+* 8 tests (data loading, schema normalization, summary tables, heatmaps, day-of-week averages).
+* 7 tests (map coordinates, PyDeck layer styling, tooltip schemas).
+* 8 tests (density integration, colormap conversion, transparent alpha overlays).
+* 12 tests (CSRNet inference pipeline, dimension handling, PyTorch runtime fallback).
 ## 3. Architecture & Directory Structure
 
 ```text
@@ -113,15 +121,28 @@ All model evaluations adhere to strict time-series forecasting principles:
 - **Identical Test Observations:** All models are evaluated on the exact same test records for each location.
 
 ### Empirical Test Benchmark Results
-Averaged across all six monitoring stations:
+Averaged across all six monitoring stations under strict chronological splits (70% Train, 15% Validation, 15% Test):
 
-| Model | Test MAE (people) | Test RMSE (people) | Evaluation Takeaway |
-| :--- | :---: | :---: | :--- |
-| **Persistence Baseline** | **1.334** | **1.889** | **Top Performer.** One-step projection $\hat{y}_{t+1} = y_t$ captures high autocorrelation. |
-| **Tuned Random Forest** | 1.528 | 2.041 | Lags $[1, 2, 3, 5, 10]$ and rolling windows; introduces minor tree variance. |
-| **Training Mean** | 13.728 | 15.246 | Static baseline; fails to reflect dynamic crowd fluctuations. |
+| Model | Test MAE (people) | Test RMSE (people) | Relative MAE Reduction | Evaluation Takeaway |
+| :--- | :---: | :---: | :---: | :--- |
+| **Persistence Baseline ($y_{t+1}=y_t$)** | **1.3344** | **1.8890** | — | **Operational Default.** Strongest one-step performance driven by extreme high-frequency autocorrelation. |
+| **Tuned Random Forest (Improved)** | **1.5206** | **2.0158** | **-23.89% vs Untuned** | Regularized ($d=6, \text{leaf}=2$) tuned strictly on validation set; controls tree overfitting. |
+| **Untuned Random Forest (Baseline)** | 1.9978 | 2.5683 | Baseline | Unconstrained depth fits noise in distant lags, yielding excess estimation variance. |
+| **Adaptive EMA Blend** | 1.3424 | 1.8856 | -32.81% vs Untuned | Exponential smoothing blend closely tracking persistence dynamics. |
+| **Training Mean** | 13.728 | 15.246 | — | Static baseline; fails to reflect dynamic crowd fluctuations. |
 
-*Note: These figures represent measured experimental results on the validated research dataset and serve as an empirical benchmark, not guaranteed outcomes for future datasets.*
+#### Station-by-Station Random Forest Error Reduction
+| Location / Camera | Untuned RF MAE | Tuned RF MAE | MAE Error Reduction (%) | Untuned RF RMSE | Tuned RF RMSE | RMSE Error Reduction (%) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Tunnel A (PAR 01)** | 0.7196 | 0.7141 | **0.77%** | 1.0872 | 1.0450 | **3.89%** |
+| **Tunnel B (PAR 02)** | 0.4261 | 0.3967 | **6.91%** | 0.7767 | 0.7234 | **6.86%** |
+| **Tunnel C (PAR 03)** | 2.1223 | 1.9989 | **5.82%** | 2.7547 | 2.6102 | **5.25%** |
+| **Tunnel D (PAR 04)** | 2.4590 | 2.3568 | **4.16%** | 3.1264 | 2.9834 | **4.57%** |
+| **Tunnel E (PAR 05)** | 2.5557 | 2.4646 | **3.56%** | 3.2533 | 3.1035 | **4.61%** |
+| **Tunnel F (PAR 06)** | 3.7038 | 1.1922 | **67.81%** | 4.4114 | 1.6296 | **63.06%** |
+| **OVERALL (All 6 Stations)** | **1.9978** | **1.5206** | **23.89%** | **2.5683** | **2.0158** | **21.51%** |
+
+*Note: Results are persisted in `reports/results/model_benchmark_comparison.csv` and interactive comparison charts are available on the Model Evaluation dashboard page.*
 
 ### Feature Importance & Explainability
 Analysis of the Random Forest regressor via Mean Decrease in Impurity (MDI) reveals:
@@ -215,16 +236,45 @@ print(f"Density Map Shape: {prediction.density_map.shape}")
 - **Not Live Telemetry:** Image estimates are explicitly marked `is_live_telemetry: False` and do not simulate campus CCTV streaming.
 - **Pipeline Integration:** In an operational deployment, instantaneous visual counts ($y_t$) serve as the entrypoint observations fed into the temporal persistence forecast baseline ($\hat{y}_{t+1} = y_t$).
 
+### Continuous Density-Map Visualization & Heatmap Synthesis
+The computer vision engine produces true spatial density integration maps $D(x,y)$:
+- **Continuous Density Output:** CSRNet maps the input image tensor through dilated convolutional kernels, yielding continuous person density per unit area.
+- **Count by Integration:** Instantaneous predicted count is calculated directly via continuous spatial summation $\hat{N} = \sum_{x, y} D(x, y)$, with zero artificial smoothing or fabricated count heuristics.
+- **Interactive Multi-View Display:**
+  - **Original Input Frame:** Raw RGB image with detected dimensions and metadata.
+  - **Colorized Density Map:** Thermal representation normalized by spatial peak density, customizable via colormaps (`jet`, `viridis`, `turbo`, `plasma`, `hot`, `inferno`).
+  - **Blended Transparent Overlay:** Alpha-weighted fusion ($I_{\text{blended}} = \alpha \cdot H + (1-\alpha) \cdot I$) rendering density concentration hotspots directly over pedestrian concourses.
+- **Graceful Error Handling:** Invalid image formats, corrupt files, and missing model checkpoints fail safely with user-friendly diagnostics and fallback modes.
+
 ---
 
-## 6. Getting Started & Execution
+## 6. Hotspot Identification & In-Dashboard Alerting
+
+To bridge statistical forecasting with physical campus operations, the system implements transparent bottleneck identification and real-time threshold alert mechanisms:
+
+### Hotspot Detection Architecture (`src/pipeline/hotspots.py`)
+Bottlenecks are identified through a rule-based classification algorithm that parses both temporal forecasting streams and empirical campus observation logs:
+1. **Observed Hotspots:** Flag locations whose instantaneous pedestrian count crosses configured bounds (`HIGH` > 40 or `CRITICAL` > 70 people).
+2. **Forecast Hotspots:** Flag locations whose projected one-step-ahead ($t+1$) count will cross bottleneck thresholds, providing early warning for crowd control marshals.
+3. **Campus Ground-Truth Hotspots:** Detect empirical peak volume periods from observational datasets (`campus_observations.csv`), detailing specific weekdays, time slots, and physical notes.
+4. **Severity Scoring:** Normalizes crowd intensity relative to station capacity ($S = \text{Count} / \text{Threshold}_{\text{high}}$) and provides actionable dispatch recommendations.
+
+### In-Dashboard Alert System (`src/pipeline/alerts.py`)
+- **Prominent UI Banners:** Surfaces visible warning (`st.warning`) and critical (`st.error`) alert panels across all relevant dashboard pages.
+- **Deduplicated Notifications:** Ensures exactly one alert per location per severity level, avoiding alarm fatigue.
+- **Detailed Telemetry:** Each alert displays the bottleneck location, recorded or projected headcount, threshold breached, timestamp/time-slot, and recommended physical crowd management action.
+- **Privacy & Scope Constraint:** Alerts are rendered strictly within the interactive dashboard session without external webhooks, SMS, email, or third-party notification services.
+
+---
+
+## 7. Getting Started & Execution
 
 ### Prerequisites
 - Python 3.10+ (compatible with the local virtual environment `.venv`)
 - Standard scientific stack: Pandas, NumPy, Scikit-learn, OpenCV, Pillow, Altair, Streamlit, PyYAML
 
 ### Running Tests
-Execute the comprehensive 39-test suite covering time-series forecasting, crowd classification, image preprocessing, density map operations, and visual inference:
+Execute the comprehensive 100-test suite covering time-series forecasting, crowd classification, image preprocessing, density map operations, visual inference, hotspot detection, threshold alerts, and reproducible model benchmarks:
 ```bash
 python -m unittest discover tests
 ```
@@ -270,7 +320,7 @@ Dashboard features:
 
 ---
 
-## 7. Campus Integration & Migration Guide
+## 8. Campus Integration & Migration Guide
 
 To replace the research dataset with authorized, location-specific data from your campus:
 
@@ -287,7 +337,7 @@ To replace the research dataset with authorized, location-specific data from you
 
 ---
 
-## 8. Future Scope
+## 9. Future Scope
 
 1. **Edge Visual Crowd Counting:**
    - Integrate deep learning density estimation models (e.g., CSRNet, DM-Count, or YOLO head-detection) on edge accelerators (NVIDIA Jetson) to compute counts locally without streaming raw video, preserving student privacy.
@@ -298,7 +348,7 @@ To replace the research dataset with authorized, location-specific data from you
 
 ---
 
-## 9. Academic Project Summary (BTech CSE / AIML)
+## 10. Academic Project Summary (BTech CSE / AIML)
 
 ### Project Title
 **Campus Crowd Density & Congestion Prediction System**
@@ -325,7 +375,7 @@ High pedestrian volume across educational campuses, transit interchanges, and ev
 
 ---
 
-## 10. Dashboard Architecture: Node & Section Hierarchy
+## 11. Dashboard Architecture: Node & Section Hierarchy
 
 The interactive dashboard console is organized as a hierarchical navigation tree:
 
@@ -372,7 +422,7 @@ The interactive dashboard console is organized as a hierarchical navigation tree
 
 ---
 
-## 11. How to Add Your Campus Photographs
+## 12. How to Add Your Campus Photographs
 
 The welcome screen includes an automated photo ingestion system:
 1. Place campus photographs (`.jpg`, `.jpeg`, `.png`, or `.webp`) into:

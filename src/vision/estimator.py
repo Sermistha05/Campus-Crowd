@@ -27,6 +27,7 @@ from src.vision.density_map import (
     density_map_to_count,
     generate_synthetic_density_map,
     overlay_density_map,
+    round_half_up,
     unpad_density_map,
 )
 from src.vision.models import (
@@ -77,6 +78,45 @@ class VisionPrediction:
         }
 
 
+def _build_detection_density_map(
+    boxes: np.ndarray,
+    orig_h: int,
+    orig_w: int,
+    downsample_factor: int = 8,
+) -> np.ndarray:
+    """Build a normalized 2D Gaussian density map centered on each detected person.
+
+    Each detected bounding box contributes an exact unit integral (1.0), so the
+    spatial sum of the returned density map matches the detected person count.
+    """
+    map_h = max(1, orig_h // downsample_factor)
+    map_w = max(1, orig_w // downsample_factor)
+    dmap = np.zeros((map_h, map_w), dtype=np.float32)
+
+    if len(boxes) == 0:
+        return dmap
+
+    yy, xx = np.mgrid[0:map_h, 0:map_w].astype(np.float32)
+    for box in boxes:
+        x1, y1, x2, y2 = [float(v) for v in box]
+        bw = max(1.0, (x2 - x1) / downsample_factor)
+        bh = max(1.0, (y2 - y1) / downsample_factor)
+        cx = ((x1 + x2) * 0.5) / downsample_factor
+        # Anchor density peak over upper torso / head region
+        cy = (y1 + 0.28 * (y2 - y1)) / downsample_factor
+        sigma_x = max(1.5, bw * 0.22)
+        sigma_y = max(1.5, bh * 0.18)
+
+        kernel = np.exp(
+            -0.5 * (((xx - cx) / sigma_x) ** 2 + ((yy - cy) / sigma_y) ** 2)
+        ).astype(np.float32)
+        k_sum = float(kernel.sum())
+        if k_sum > 1e-8:
+            dmap += kernel / k_sum
+
+    return dmap
+
+
 class VisualCrowdEstimator:
     """Estimator class coordinating image preprocessing, inference, and density visualization."""
 
@@ -86,6 +126,7 @@ class VisualCrowdEstimator:
         device: str = "cpu",
         config: Optional[Dict[str, Any]] = None,
         use_mock_if_missing: bool = True,
+        enable_hybrid_detection: bool = True,
     ):
         """Initialize the visual crowd estimator.
 
@@ -96,10 +137,17 @@ class VisualCrowdEstimator:
             use_mock_if_missing: If True, falls back to deterministic mock density generation
                                  when PyTorch or weights are unavailable, allowing end-to-end
                                  testing and UI verification without external downloads.
+            enable_hybrid_detection: If True, augments CSRNet with a COCO-pretrained
+                                     Faster R-CNN MobileNetV3-Large-FPN person detector on
+                                     sparse / close-up scenes (< 20 people) where density
+                                     regressors lose accuracy on large foreground subjects.
         """
         self.config = config or load_config()
         self.device = device
         self.use_mock_if_missing = use_mock_if_missing
+        self.enable_hybrid_detection = enable_hybrid_detection
+        self._detector = None
+        self._detector_load_attempted = False
 
         vision_cfg = self.config.get("vision", {})
         self.model_name = vision_cfg.get("model_name", "CSRNet")
@@ -161,6 +209,53 @@ class VisualCrowdEstimator:
                 self.status_message = (
                     f"Model weights not found at '{self.weights_path}'. Operating in mock mode for pipeline verification."
                 )
+
+    def _get_person_detector(self):
+        """Lazily load COCO-pretrained Faster R-CNN MobileNetV3-Large-FPN person detector."""
+        if self._detector is not None or self._detector_load_attempted:
+            return self._detector
+        self._detector_load_attempted = True
+        try:
+            import torchvision
+            detector = torchvision.models.detection.fasterrcnn_mobilenet_v3_large_fpn(
+                weights="DEFAULT"
+            )
+            detector.to(self.device)
+            detector.eval()
+            self._detector = detector
+        except Exception:
+            self._detector = None
+        return self._detector
+
+    def _detect_persons(
+        self,
+        original_rgb: np.ndarray,
+        score_threshold: float = 0.58,
+    ) -> Tuple[int, np.ndarray]:
+        """Run Faster R-CNN person detection (COCO label 1) on an RGB numpy image."""
+        detector = self._get_person_detector()
+        if detector is None:
+            return 0, np.empty((0, 4), dtype=np.float32)
+
+        import torch
+
+        img_tensor = (
+            torch.from_numpy(original_rgb)
+            .permute(2, 0, 1)
+            .float()
+            .div(255.0)
+            .to(self.device)
+        )
+        with torch.no_grad():
+            outputs = detector([img_tensor])[0]
+
+        labels = outputs["labels"].cpu().numpy()
+        scores = outputs["scores"].cpu().numpy()
+        boxes = outputs["boxes"].cpu().numpy()
+
+        mask = (labels == 1) & (scores >= score_threshold)
+        valid_boxes = boxes[mask]
+        return int(len(valid_boxes)), valid_boxes
 
     def estimate(
         self,
@@ -244,12 +339,35 @@ class VisualCrowdEstimator:
             # Crop spatial padding applied during preprocessing
             dmap_cropped = unpad_density_map(raw_dmap, pad_info, downsample_factor=8)
             # Calculate crowd count from raw spatial integral (matching CSRNet reference implementation)
-            est_count = density_map_to_count(dmap_cropped)
+            csr_count = density_map_to_count(dmap_cropped)
+            est_count = csr_count
             # Non-negative density map is strictly for visualization and heatmap generation
             density_map = np.maximum(dmap_cropped, 0.0)
             status_code = "success"
             model_display_name = f"{self.model_name} (Pretrained)"
             method_desc = "Spatial density map integration (sum over D(x, y))"
+
+            # Hybrid sparse/close-up refinement: CSRNet is calibrated on distant surveillance heads
+            # and can under-count close-up portraits or small groups (< 20 people).
+            # In that sparse regime, augment with COCO-pretrained Faster R-CNN MobileNetV3-FPN for
+            # exact person counts and detection-anchored Gaussian density heatmaps.
+            if self.enable_hybrid_detection and csr_count < 20.0:
+                det_count, det_boxes = self._detect_persons(original_rgb, score_threshold=0.58)
+                if det_count >= 1:
+                    img_area = float(max(1, orig_h * orig_w))
+                    box_areas = (det_boxes[:, 2] - det_boxes[:, 0]) * (det_boxes[:, 3] - det_boxes[:, 1])
+                    max_box_ratio = float(np.max(box_areas) / img_area) if len(box_areas) > 0 else 0.0
+                    if max_box_ratio >= 0.05 or det_count >= csr_count * 0.35:
+                        est_count = float(det_count)
+                        if return_density_map:
+                            density_map = _build_detection_density_map(
+                                det_boxes, orig_h, orig_w, downsample_factor=8
+                            )
+                        model_display_name = f"{self.model_name} + Faster R-CNN (Hybrid)"
+                        method_desc = (
+                            f"Spatial density + Faster R-CNN hybrid "
+                            f"(Detected: {det_count} people | CSRNet raw: {csr_count:.1f})"
+                        )
 
         # Step 3: Density map visualization postprocessing
         if return_density_map and density_map is not None:
@@ -265,7 +383,8 @@ class VisualCrowdEstimator:
             )
 
         rounded_est = round(est_count, 1)
-        integer_count = int(round(rounded_est))
+        # Explicit round-half-up policy: 12.5 -> 13, avoiding banker's rounding (round-half-to-even)
+        integer_count = round_half_up(rounded_est)
 
         # Step 4: Illustrative crowd density classification
         crowd_level_info = classify_crowd_level(integer_count, self.config)

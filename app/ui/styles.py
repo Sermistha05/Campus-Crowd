@@ -201,6 +201,23 @@ def inject_custom_styles(
     /* -------------------------------------------------------------
        Streamlit Metric & Widget Polish
        ------------------------------------------------------------- */
+    /* Equalize height across metric card rows */
+    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {{
+        align-items: stretch !important;
+    }}
+
+    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) div[data-testid="column"] {{
+        display: flex !important;
+        flex-direction: column !important;
+    }}
+
+    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) div[data-testid="column"] > div {{
+        display: flex !important;
+        flex-direction: column !important;
+        flex: 1 1 auto !important;
+        height: 100% !important;
+    }}
+
     [data-testid="stMetric"] {{
         background: {t['surface_card']};
         border: 1px solid {t['border_color']};
@@ -209,6 +226,11 @@ def inject_custom_styles(
         backdrop-filter: blur({t['glass_blur']});
         -webkit-backdrop-filter: blur({t['glass_blur']});
         box-shadow: {t['shadow']};
+        min-height: 120px !important;
+        height: 100% !important;
+        display: flex !important;
+        flex-direction: column !important;
+        justify-content: flex-start !important;
     }}
 
     [data-testid="stMetricLabel"] {{
@@ -233,12 +255,12 @@ def inject_custom_styles(
         border-right: 1px solid {t['border_color']};
     }}
 
-    /* Seamless navigation & anti-freeze display */
+    /* Seamless navigation & prevent stale page bleed across route changes */
     [data-testid="stAppViewContainer"] > .main {{
         transition: opacity 0.15s ease-in-out;
     }}
-    .stApp [data-testid="stVerticalBlock"] {{
-        opacity: 1 !important;
+    [data-stale="true"] {{
+        display: none !important;
     }}
 
     /* Sidebar Navigation Radio Polish */
@@ -291,6 +313,94 @@ def inject_custom_styles(
         border-color: {t['accent_light_blue']};
         color: {t['accent_light_blue']};
         box-shadow: 0 0 16px {'rgba(56, 189, 248, 0.25)' if is_dark else 'rgba(2, 132, 199, 0.2)'};
+    }}
+
+    /* -------------------------------------------------------------
+       Bounded Frame Box for Displayed Photos (Vision & Detail Views)
+       Fits any uploaded or selected image cleanly inside the viewport
+       ------------------------------------------------------------- */
+    [data-testid="stImage"] {{
+        background: {'rgba(9, 14, 28, 0.78)' if is_dark else 'rgba(241, 245, 249, 0.90)'} !important;
+        border: 1px solid {t['border_color']} !important;
+        border-radius: 14px !important;
+        padding: 14px !important;
+        margin: 8px auto 16px auto !important;
+        max-width: min(820px, 100%) !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        box-sizing: border-box !important;
+        overflow: hidden !important;
+        box-shadow: {t['shadow']} !important;
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        justify-content: center !important;
+    }}
+
+    [data-testid="stImageContainer"] {{
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        box-sizing: border-box !important;
+        overflow: hidden !important;
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        justify-content: center !important;
+        gap: 10px !important;
+    }}
+
+    [data-testid="stImageContainer"] img {{
+        max-width: 100% !important;
+        max-height: 430px !important;
+        width: auto !important;
+        height: auto !important;
+        object-fit: contain !important;
+        box-sizing: border-box !important;
+        border-radius: 10px !important;
+        background: {'rgba(2, 6, 23, 0.72)' if is_dark else 'rgba(226, 232, 240, 0.60)'} !important;
+        border: 1px solid {'rgba(56, 189, 248, 0.18)' if is_dark else 'rgba(15, 23, 42, 0.10)'} !important;
+        margin: 0 auto !important;
+        display: block !important;
+    }}
+
+    /* Ensure images inside side-by-side columns never overflow into adjacent columns */
+    [data-testid="stColumn"] [data-testid="stImage"],
+    [data-testid="column"] [data-testid="stImage"] {{
+        max-width: 100% !important;
+        width: 100% !important;
+    }}
+
+    [data-testid="stColumn"] [data-testid="stImageContainer"] img,
+    [data-testid="column"] [data-testid="stImageContainer"] img {{
+        width: 100% !important;
+        max-width: 100% !important;
+        max-height: 390px !important;
+        object-fit: contain !important;
+    }}
+
+    [data-testid="stImageCaption"] {{
+        margin-top: 2px !important;
+        text-align: center !important;
+        color: {t['text_secondary']} !important;
+        font-size: 0.85rem !important;
+        width: 100% !important;
+        max-width: 100% !important;
+    }}
+
+    /* Expand smoothly when user opens Streamlit fullscreen modal */
+    [data-testid="stFullScreenFrame"] [data-testid="stImage"],
+    .stFullScreenFrame [data-testid="stImage"] {{
+        max-width: 95vw !important;
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+    }}
+
+    [data-testid="stFullScreenFrame"] [data-testid="stImageContainer"] img,
+    .stFullScreenFrame [data-testid="stImageContainer"] img {{
+        max-height: 82vh !important;
+        max-width: 92vw !important;
     }}
     </style>
     """
