@@ -306,9 +306,19 @@ Benchmark tables and plots are saved in `reports/results/` and `reports/figures/
 ### Launching the Streamlit Dashboard
 Start the interactive monitoring dashboard:
 ```bash
-streamlit run app/streamlit_app.py
+streamlit run streamlit_app.py
 ```
 Access the application in your browser at `http://localhost:8501`.
+
+#### Streamlit Community Cloud
+
+Deploy `streamlit_app.py` from the repository root and select **Python 3.12** in Advanced settings. Community Cloud requires a new deployment to change the Python version of an existing app. See [Streamlit's Python version guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app/upgrade-python).
+
+- `requirements.txt` installs the dashboard runtime, including headless OpenCV and CPU builds of PyTorch and torchvision.
+- Commit `app/ui/frontend/dist/` with the dashboard. It contains the built React navigation and home spiral. After frontend source changes, run `npm ci` and `npm run build` in `app/ui/frontend`, then stage the updated bundle.
+- Git already tracks `data/processed/stadium_2023_validated.csv` and `data/processed/campus_observations.csv`. The raw data and external dataset directories are used by local data preparation and evaluation. The Model Evaluation page can regenerate the forecast benchmark. Its precomputed vision validation tables require `reports/results/threshold_validation_results.csv` and `reports/results/threshold_validation_summary.csv`, which are ignored by Git.
+- The vision page uses the committed campus photos for its station feed. The ignored `data/raw/visual/sample_corridor.jpg` is used only when the station photo list is empty.
+- Real vision inference requires the trusted checkpoint at `models/artifacts/csrnet_shanghaitech_b.pth`. The local checkpoint is ignored and exceeds GitHub's 100 MiB limit for regular Git files. If you have permission to redistribute it, include it at that path using [Git LFS](https://docs.github.com/en/repositories/working-with-files/managing-large-files/configuring-git-large-file-storage), which [Community Cloud supports](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/file-organization). Until the checkpoint is deployed, the app uses its existing mock mode. The optional hybrid person detector downloads its pretrained weights on first use.
 
 Dashboard features:
 - **Metric Cards:** Displays monitored tunnel counts, aggregate recorded people, forecast baseline method, and peak density status.

@@ -45,4 +45,5 @@ external/
 # Frontend
 node_modules/
 dist/
+!/app/ui/frontend/dist/
 .vite/
